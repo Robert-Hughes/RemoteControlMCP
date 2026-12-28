@@ -26,6 +26,8 @@ egui main thread
 
 The desktop and Android MCP servers embed distinct 256x256 device badge PNGs from assets in the standard serverInfo.icons field of initialize (image/png data URI). No icon URL hosting or extra network request is needed. Client UI may instead choose its own configured connector icon. Native application branding and server identifiers remain unchanged.
 
+ChatGPT private developer-plugin test (28 December 2026): both existing device plugin packages v1.1.0 were saved with their approved root-level PNGs and relative ./ paths in interface.logo and composerIcon (official manifest fields), with .app.json unchanged. Refresh and external ping succeeded on both; after a full Edge reload, the detail header, inner app and composer @mention still showed generic paperclip/cube icons. The server metadata and manifest declarations are valid, but this personal app-backed plugin UI appears not to honor the custom icons. Do not delete/recreate or publicly publish the existing private connectors to work around presentation.
+
 ## MCP instructions
 
 The server sends a short bootstrap instruction in its initialisation response directing MCP clients to call `get_instructions` for the full operating guidance.
