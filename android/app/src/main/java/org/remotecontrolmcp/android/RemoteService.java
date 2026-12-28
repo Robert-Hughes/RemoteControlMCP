@@ -48,6 +48,12 @@ public final class RemoteService extends Service {
             return START_NOT_STICKY;
         }
         boolean enableTunnel = i.getBooleanExtra("tunnel", false);
+        boolean debugBuild = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (enableTunnel && debugBuild && !i.getBooleanExtra("debugRiskAccepted", false)) {
+            status = "Debug tunnel requires explicit owner acknowledgement";
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("session", "Remote control session", NotificationManager.IMPORTANCE_LOW));
         // A blocked channel is not a visible owner control. Do not run hidden.
@@ -71,6 +77,7 @@ public final class RemoteService extends Service {
         stopping.set(false);
         status = "Starting local session";
         tunnelStatus = enableTunnel ? "Tunnel requested" : "Tunnel disabled";
+        if (enableTunnel && debugBuild) audit("Owner accepted debug tunnel credential extraction risk");
         expires = SystemClock.elapsedRealtime() + 24 * 60 * 60 * 1000L;
         deadline.post(watchdog);
         try {
@@ -139,11 +146,6 @@ public final class RemoteService extends Service {
     }
 
     private void startTunnel() {
-        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
-            tunnelStatus = "Tunnel disabled on debuggable builds";
-            audit(tunnelStatus);
-            return;
-        }
         synchronized (lifecycle) {
             if (stopping.get()) return;
             String id = getSharedPreferences("tunnel", MODE_PRIVATE).getString("id", "");

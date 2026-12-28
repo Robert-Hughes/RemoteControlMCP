@@ -42,10 +42,17 @@ public final class MainActivity extends Activity {
         info.setText("Disabled by default. An enabled session can capture the screen and operate navigation controls through a separately started ADB shell helper. Sessions expire after 24 hours. Never share the one-time setup code. Stop removes access.");
         info.setTextSize(16);
         layout.addView(info);
+        if (debugBuild) {
+            TextView warning = new TextView(this);
+            warning.setText("Development build: an authorised ADB host can extract the local tunnel key. Use only a separate, revocable Android-specific credential, never the desktop tunnel key. A non-debuggable release remains available for later.");
+            warning.setTextSize(14);
+            warning.setTextColor(0xff9c3d10);
+            layout.addView(warning);
+        }
         tunnel = new CheckBox(this);
         tunnel.setText("Enable separately provisioned OpenAI tunnel");
         tunnel.setChecked(false);
-        tunnel.setEnabled(!debugBuild);
+        tunnel.setEnabled(true);
         layout.addView(tunnel);
         tunnelId = new EditText(this);
         tunnelId.setSingleLine();
@@ -87,10 +94,12 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
 
         importKey.setOnClickListener(v -> {
-            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            picker.setType("*/*");
-            picker.addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(picker, PICK_KEY);
+            if (debugBuild) {
+                new AlertDialog.Builder(this).setTitle("Import a dedicated development tunnel key?")
+                        .setMessage("An authorised ADB host can read this app's private key file. Import only a separate, revocable Android-specific key; never reuse the desktop tunnel key.")
+                        .setPositiveButton("Choose key file", (d,w) -> pickKey())
+                        .setNegativeButton("Cancel",null).show();
+            } else pickKey();
         });
         forgetKey.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("Forget this phone's tunnel key?")
@@ -104,7 +113,7 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 11);
                 return;
             }
-            if (!debugBuild && tunnel.isChecked()) {
+            if (tunnel.isChecked()) {
                 String id = tunnelId.getText().toString().trim();
                 if (!id.matches("[A-Za-z0-9_-]{1,128}") || !new File(getFilesDir(),"tunnel.key").isFile()) {
                     Toast.makeText(this,"Enter a separate Android tunnel ID and import its key first",Toast.LENGTH_LONG).show();
@@ -112,8 +121,10 @@ public final class MainActivity extends Activity {
                 }
                 getSharedPreferences("tunnel", MODE_PRIVATE).edit().putString("id", id).apply();
                 new AlertDialog.Builder(this).setTitle("Enable remote tunnel?")
-                        .setMessage("This permits authenticated remote MCP calls during this session. You can stop access from this app or its persistent notification.")
-                        .setPositiveButton("Start", (d,w) -> startSession(true))
+                        .setMessage(debugBuild
+                                ? "This development build is debuggable. Authorised ADB hosts can extract its key and potentially reuse it until revoked. Confirm you are using a separate, revocable Android tunnel key, not the desktop key. Stop removes active access; revoke the key at OpenAI to invalidate it."
+                                : "This permits authenticated remote MCP calls during this session. You can stop access from this app or its persistent notification.")
+                        .setPositiveButton(debugBuild ? "Accept risk and start" : "Start", (d,w) -> startSession(true))
                         .setNegativeButton("Cancel", null).show();
             } else startSession(false);
         });
@@ -130,20 +141,19 @@ public final class MainActivity extends Activity {
                     else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 }
                 boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
-                setTextIfChanged(keyStatus, debugBuild ? "Development build: real tunnel credentials disabled" :
-                    hasKey ? "Android tunnel key imported" : "No Android tunnel key");
+                setTextIfChanged(keyStatus, hasKey ? "Android tunnel key imported" : "No Android tunnel key");
                 start.setEnabled(!RemoteService.running);
                 stop.setEnabled(RemoteService.running);
-                tunnel.setEnabled(!debugBuild && !RemoteService.running);
-                tunnelId.setEnabled(!debugBuild && !RemoteService.running && tunnel.isChecked());
-                importKey.setEnabled(!debugBuild && !RemoteService.running && tunnel.isChecked());
+                tunnel.setEnabled(!RemoteService.running);
+                tunnelId.setEnabled(!RemoteService.running && tunnel.isChecked());
+                importKey.setEnabled(!RemoteService.running && tunnel.isChecked());
                 forgetKey.setEnabled(!RemoteService.running && hasKey);
                 handler.postDelayed(this, 500);
             }
         });
     }
 
-    // Provisioning is disabled on debug builds, but a credential-free probe can
+    // A credential-free probe can
     // validate the runtime from the real app process/SELinux domain.
     private void runNativeDiagnostics(Button button) {
         if (!debugBuild || RemoteService.running) return;
@@ -198,12 +208,19 @@ public final class MainActivity extends Activity {
     private static void setTextIfChanged(TextView view, String value) {
         if (!value.contentEquals(view.getText())) view.setText(value);
     }
+    private void pickKey() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.setType("*/*");
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(picker, PICK_KEY);
+    }
     private void startSession(boolean withTunnel) {
-        startForegroundService(new Intent(this, RemoteService.class).setAction(RemoteService.START).putExtra("tunnel", withTunnel));
+        startForegroundService(new Intent(this, RemoteService.class).setAction(RemoteService.START)
+                .putExtra("tunnel", withTunnel).putExtra("debugRiskAccepted", withTunnel && debugBuild));
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);
-        if (debugBuild || request != PICK_KEY || result != RESULT_OK || data == null || data.getData() == null || RemoteService.running) return;
+        if (request != PICK_KEY || result != RESULT_OK || data == null || data.getData() == null || RemoteService.running) return;
         try (InputStream in = getContentResolver().openInputStream(data.getData())) {
             if (in == null) throw new IOException("No file stream");
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
