@@ -315,3 +315,34 @@ pub fn boot_seconds() -> Option<u64> {
         None
     }
 }
+
+/// Accept only the response to this specific request; reject old or oversized snapshots.
+pub fn device_info_reply(reply: &str, request_id: u128) -> Option<&str> {
+    if reply.len() > 1024 {
+        return None;
+    }
+    let (id, state) = reply.split_once('\n')?;
+    if id.parse::<u128>().ok()? != request_id || state.trim().is_empty() {
+        return None;
+    }
+    Some(state.trim_end())
+}
+
+#[cfg(test)]
+mod device_info_tests {
+    use super::device_info_reply;
+    #[test]
+    fn rejects_stale_or_invalid_reply() {
+        assert_eq!(
+            device_info_reply("42\nAndroid 17\nInteractive: false", 42),
+            Some("Android 17\nInteractive: false")
+        );
+        assert_eq!(device_info_reply("41\nAndroid 17", 42), None);
+        assert_eq!(device_info_reply("not-a-request\nAndroid 17", 42), None);
+        assert_eq!(device_info_reply("42\n", 42), None);
+        assert_eq!(
+            device_info_reply(&format!("42\n{}", "x".repeat(1024)), 42),
+            None
+        );
+    }
+}

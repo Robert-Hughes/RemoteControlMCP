@@ -27,6 +27,7 @@ mod android {
         tool_router: ToolRouter<Self>,
         connection: Arc<Mutex<Option<TcpStream>>>,
         deadline: u64,
+        device_info_path: PathBuf,
     }
     #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -51,11 +52,16 @@ mod android {
 
     #[tool_router]
     impl Server {
-        fn new(connection: Arc<Mutex<Option<TcpStream>>>, deadline: u64) -> Self {
+        fn new(
+            connection: Arc<Mutex<Option<TcpStream>>>,
+            deadline: u64,
+            device_info_path: PathBuf,
+        ) -> Self {
             Self {
                 tool_router: Self::tool_router(),
                 connection,
                 deadline,
+                device_info_path,
             }
         }
 
@@ -103,7 +109,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports the Android OS version. tap, swipe, key and screenshot operate via the authenticated shell helper; private app data, arbitrary commands, and root access are unsupported. Get owner approval before simulated input.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; private app data, arbitrary commands, and root access are unsupported. Get owner approval before simulated input.",
             )])
         }
         #[tool(
@@ -131,7 +137,7 @@ mod android {
             self.execute(Request::Status)
         }
         #[tool(
-            description = "Read Android release version, not device serials or personal information.",
+            description = "Read Android release version, active network transport (Wi-Fi/cellular/VPN), interactive state and device/keyguard lock state, without network identifiers or personal information.",
             annotations(
                 read_only_hint = true,
                 destructive_hint = false,
@@ -140,7 +146,29 @@ mod android {
             )
         )]
         async fn device_info(&self) -> CallToolResult {
-            self.execute(Request::DeviceInfo)
+            if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
+                return CallToolResult::error(vec![ContentBlock::text("Owner session expired.")]);
+            }
+            // The Java service monitors this private process pipe and responds via a
+            // mode-0600 file in the app's private directory. No helper/network privilege.
+            // A unique request identifier prevents stale replies, including after restart.
+            let id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            eprintln!("Android device info request {id}");
+            let end = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < end {
+                if let Ok(reply) = fs::read_to_string(&self.device_info_path) {
+                    if let Some(state) = remote_control_android::device_info_reply(&reply, id) {
+                        return CallToolResult::success(vec![ContentBlock::text(state)]);
+                    }
+                }
+                // Calls are serialised by the current-thread runtime, as with the existing
+                // synchronous helper protocol, so concurrent requests cannot replace replies.
+                thread::sleep(Duration::from_millis(20));
+            }
+            CallToolResult::error(vec![ContentBlock::text("Fresh device state unavailable.")])
         }
         #[tool(
             description = "Tap a specified screen coordinate after owner approval.",
@@ -296,6 +324,7 @@ mod android {
             }
         });
         let socket_path = private.join("mcp.sock");
+        let device_info_path = private.join("device-info");
         if socket_path.exists() {
             fs::remove_file(&socket_path)?;
         }
@@ -312,7 +341,13 @@ mod android {
                 session::local::LocalSessionManager,
             };
             let service = StreamableHttpService::<Server, LocalSessionManager>::new(
-                move || Ok(Server::new(Arc::clone(&connection), deadline)),
+                move || {
+                    Ok(Server::new(
+                        Arc::clone(&connection),
+                        deadline,
+                        device_info_path.clone(),
+                    ))
+                },
                 Default::default(),
                 StreamableHttpServerConfig::default().with_sse_keep_alive(None),
             );

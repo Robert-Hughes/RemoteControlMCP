@@ -3,6 +3,7 @@ package org.remotecontrolmcp.android;
 import android.app.*;
 import android.content.*;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.IBinder;
 import android.os.Handler;
 import android.os.Looper;
@@ -111,6 +112,10 @@ public final class RemoteService extends Service {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (stopping.get()) break;
+                if (line.startsWith("Android device info request ")) {
+                    publishDeviceInfo(line.substring("Android device info request ".length()));
+                    continue;
+                }
                 audit(line);
                 if (line.equals("Android MCP private socket listening")) {
                     status = "Local MCP ready; start helper via ADB";
@@ -130,6 +135,42 @@ public final class RemoteService extends Service {
         }
     }
 
+    // Query normal app APIs on demand, not a stale background snapshot, and never read
+    // network identifiers, addresses, account details, or private app contents.
+    private void publishDeviceInfo(String request) {
+        if (!request.matches("[0-9]{1,20}") || stopping.get()) return;
+        File tmp = new File(session, "device-info.tmp");
+        File destination = new File(session, "device-info");
+        try {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            android.net.Network active = cm.getActiveNetwork();
+            android.net.NetworkCapabilities capabilities = active == null ? null : cm.getNetworkCapabilities(active);
+            String transport = "none or unavailable";
+            if (capabilities != null) {
+                java.util.ArrayList<String> names = new java.util.ArrayList<>();
+                if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) names.add("Wi-Fi");
+                if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) names.add("cellular");
+                if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) names.add("Ethernet");
+                if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) names.add("VPN");
+                transport = names.isEmpty() ? "other" : android.text.TextUtils.join(", ", names);
+            }
+            PowerManager power = getSystemService(PowerManager.class);
+            KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+            String state = request + "\nAndroid " + Build.VERSION.RELEASE
+                    + "\nActive network transport: " + transport
+                    + "\nInteractive: " + power.isInteractive()
+                    + "\nDevice locked: " + keyguard.isDeviceLocked()
+                    + "\nKeyguard locked: " + keyguard.isKeyguardLocked() + "\n";
+            try (FileOutputStream out = new FileOutputStream(tmp,false)) {
+                android.system.Os.chmod(tmp.getAbsolutePath(),0600);
+                out.write(state.getBytes(StandardCharsets.UTF_8));
+            }
+            android.system.Os.rename(tmp.getAbsolutePath(),destination.getAbsolutePath());
+        } catch (Exception ignored) {
+            // Return unavailable rather than cached or fabricated status.
+            tmp.delete();
+        }
+    }
     private void audit(String line) {
         // The native server emits only fixed operation/status names; the tunnel's raw logs
         // are deliberately never retained (they can contain credentials or request details).
@@ -281,6 +322,8 @@ public final class RemoteService extends Service {
             new File(session, "helper-secret").delete();
             new File(session, "mcp.sock").delete();
             new File(session, "health.sock").delete();
+            new File(session, "device-info").delete();
+            new File(session, "device-info.tmp").delete();
         }
         audit("Session stopped");
         status = "Disabled";
