@@ -113,7 +113,7 @@ mod android {
         }
 
         #[tool(
-            description = "Execute an Android shell-UID command only with explicit owner approval of that command. Requires separate shell opt-in at session start. Timeout 1-30000 ms, bounded output.",
+            description = "Execute an Android shell-UID command. Requires separate shell opt-in at session start. Timeout 1-30000 ms, bounded stdout and stderr.",
             annotations(
                 read_only_hint = false,
                 destructive_hint = true,
@@ -138,7 +138,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; An optional shell tool executes commands as shell UID, only when explicitly enabled for this session. Obtain owner approval for each exact shell command; never use it to circumvent Android protections, launch hidden persistent processes, extract secrets, or access unrelated data. Root is unsupported. Get owner approval before simulated input.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; An optional shell tool executes commands as shell UID, only when explicitly enabled for this session. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
             )])
         }
         #[tool(
@@ -200,7 +200,7 @@ mod android {
             CallToolResult::error(vec![ContentBlock::text("Fresh device state unavailable.")])
         }
         #[tool(
-            description = "Tap a specified screen coordinate after owner approval.",
+            description = "Tap a specified screen coordinate.",
             annotations(
                 read_only_hint = false,
                 destructive_hint = true,
@@ -230,7 +230,7 @@ mod android {
             })
         }
         #[tool(
-            description = "Send a supported Android navigation or media key after owner approval.",
+            description = "Send a supported Android navigation or media key.",
             annotations(
                 read_only_hint = false,
                 destructive_hint = true,
@@ -242,7 +242,7 @@ mod android {
             self.execute(Request::Key { key: p.key })
         }
         #[tool(
-            description = "Capture the current screen with owner consent; Android secure surfaces remain protected.",
+            description = "Capture the current screen; Android secure surfaces remain protected.",
             annotations(
                 read_only_hint = true,
                 destructive_hint = false,
