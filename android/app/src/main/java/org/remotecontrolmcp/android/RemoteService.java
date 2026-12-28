@@ -12,12 +12,13 @@ import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
+
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class RemoteService extends Service {
     public static final String START = "start", STOP = "stop";
-    static volatile String status = "Disabled", tunnelStatus = "Tunnel disabled", setupCode = "";
+    static volatile String status = "Disabled", tunnelStatus = "Tunnel disabled";
+    static volatile boolean waitingForHelper=false;
     static volatile boolean running = false, shellEnabled = false;
     static volatile String currentOperation = "";
     private java.lang.Process server, tunnel;
@@ -78,26 +79,18 @@ public final class RemoteService extends Service {
         running = true;
         currentOperation = "";
         shellEnabled = i.getBooleanExtra("shell",false);
-        if (shellEnabled) audit("Owner enabled optional shell commands");
+        if (shellEnabled) audit("Owner started shell-capable session");
         stopping.set(false);
         status = "Starting local session";
         tunnelStatus = enableTunnel ? "Tunnel requested" : "Tunnel disabled";
-        if (enableTunnel && debugBuild) audit("Owner accepted debug tunnel credential extraction risk");
+        if (enableTunnel && debugBuild) audit("Debug build: dedicated tunnel enabled");
         expires = SystemClock.elapsedRealtime() + 24 * 60 * 60 * 1000L;
         deadline.post(watchdog);
         try {
             session = new File(getFilesDir(), "session");
             if (!session.isDirectory() && !session.mkdir()) throw new IOException("Cannot create private session");
             android.system.Os.chmod(session.getAbsolutePath(), 0700);
-            byte[] random = new byte[32]; new SecureRandom().nextBytes(random);
-            StringBuilder hex = new StringBuilder(64);
-            for (byte b : random) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
-            setupCode = hex.toString();
-            File secret = new File(session, "helper-secret");
-            try (FileOutputStream out = new FileOutputStream(secret, false)) {
-                out.write(setupCode.getBytes(StandardCharsets.US_ASCII));
-            }
-            android.system.Os.chmod(secret.getAbsolutePath(), 0600);
+
             File binary = new File(getApplicationInfo().nativeLibraryDir, "libandroid_server.so");
             java.util.ArrayList<String> command = new java.util.ArrayList<>(java.util.Arrays.asList(binary.getAbsolutePath(),session.getAbsolutePath()));
             if (shellEnabled) command.add("--allow-shell");
@@ -127,11 +120,12 @@ public final class RemoteService extends Service {
                 else if (line.startsWith("android request result: ")) currentOperation="";
                 if (line.equals("Android MCP private socket listening")) {
                     status = "Waiting for ADB helper";
+                    BootstrapProvider.activate(session);
+                    waitingForHelper = true;
                     if (enableTunnel) startTunnel();
                 } else if (line.equals("Android shell helper authenticated")) {
                     status = "Shell helper connected";
-                    setupCode = "";
-                    new File(session, "helper-secret").delete();
+                    waitingForHelper = false;
                 } else if (line.equals("Android shell helper disconnected")) {
                     status = "Shell helper disconnected; stop and restart to reattach";
                 }
@@ -320,6 +314,7 @@ public final class RemoteService extends Service {
     @Override public void onDestroy() {
         deadline.removeCallbacksAndMessages(null);
         stopping.set(true);
+        BootstrapProvider.deactivate();
         synchronized (lifecycle) {
             if (tunnel != null) tunnel.destroyForcibly();
             if (server != null) server.destroyForcibly();
@@ -327,10 +322,10 @@ public final class RemoteService extends Service {
         running = false;
         currentOperation = "";
         shellEnabled = false;
-        setupCode = "";
+        waitingForHelper = false;
         if (session != null) {
-            new File(session, "helper-secret").delete();
             new File(session, "mcp.sock").delete();
+            new File(session, "helper.sock").delete();
             new File(session, "health.sock").delete();
             new File(session, "device-info").delete();
             new File(session, "device-info.tmp").delete();

@@ -11,18 +11,8 @@ import java.io.*;
 
 public final class MainActivity extends Activity {
     private static final int PICK_KEY = 100;
-    // Discover the extracted executable using the installed package path, not this PC's checkout.
-    // PowerShell / POSIX single quotes protect the remote shell expression; the temporary token
-    // flows directly through an on-device pipe, never via CLI arguments or host storage.
-    private static final String HELPER_DISCOVERY = "p=$(pm path org.remotecontrolmcp.android | head -n 1); d=${p#package:}; ";
-    private static final String BOOTSTRAP_COMMAND = "adb shell '"
-            + HELPER_DISCOVERY
-            + "run-as org.remotecontrolmcp.android cat files/session/helper-secret | \"${d%/*}/lib/arm64/libandroid_helper.so\" --detach --allow-shell'";
-    private static final String RELEASE_BOOTSTRAP_COMMAND = "adb shell -t '"
-            + HELPER_DISCOVERY
-            + "stty -echo; \"${d%/*}/lib/arm64/libandroid_helper.so\" --detach --allow-shell; stty echo'";
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView status, tunnelConnection, sessionStatus, secret, keyStatus, runningOperation, historyPreview;
+    private TextView status, tunnelConnection, sessionStatus, helperCommand, keyStatus, runningOperation, historyPreview;
     private LinearLayout overview, current, history, settingsPage;
     private Button settingsButton;
     private boolean settingsVisible;
@@ -30,7 +20,7 @@ public final class MainActivity extends Activity {
 
     private Button start, importKey, enterKey, forgetKey, diagnostic;
     private EditText tunnelId;
-    private boolean codeVisible, diagnosticRunning;
+    private boolean diagnosticRunning;
     private boolean debugBuild;
 
     @Override public void onCreate(Bundle saved) {
@@ -78,9 +68,9 @@ public final class MainActivity extends Activity {
         start = action("Start session");
         actions.addView(start,new LinearLayout.LayoutParams(0,-2,1));
         overview.addView(actions);
-        secret = label("",14,0xff242933,false);
-        secret.setTextIsSelectable(true);
-        overview.addView(secret);
+        helperCommand = label("",14,0xff242933,false);
+        helperCommand.setTextIsSelectable(true);
+        overview.addView(helperCommand);
 
         settingsPage = column();
         settingsPage.setVisibility(View.GONE);
@@ -169,17 +159,9 @@ public final class MainActivity extends Activity {
                 boolean connected = RemoteService.tunnelStatus.equals("Tunnel runtime ready; control-plane poll verified");
                 setTextIfChanged(tunnelConnection, connected ? "OpenAI tunnel · Connected (poll verified)" : RemoteService.tunnelStatus);
                 tunnelConnection.setTextColor(connected ? 0xff197044 : 0xff536175);
-                String code = RemoteService.setupCode;
-                setTextIfChanged(secret, code.isEmpty() ? "" : (debugBuild
-                        ? "Run this on a PC with authorised ADB access:\n" + BOOTSTRAP_COMMAND
-                        : "Run this on a PC with authorised ADB access and enter the one-time setup code when prompted:\n" + RELEASE_BOOTSTRAP_COMMAND + "\nCode:\n" + code));
-                secret.setVisibility(code.isEmpty() ? View.GONE : View.VISIBLE);
-                // Avoid copying even the ephemeral setup token into screenshots or recents.
-                if (codeVisible != (!debugBuild && !code.isEmpty())) {
-                    codeVisible = !debugBuild && !code.isEmpty();
-                    if (!codeVisible) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                    else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                }
+                boolean waiting = RemoteService.waitingForHelper;
+                setTextIfChanged(helperCommand, !waiting ? "" : "Run this on a PC with authorised ADB access:\n" + "adb shell " + new File(getApplicationInfo().nativeLibraryDir,"libandroid_helper.so").getAbsolutePath());
+                helperCommand.setVisibility(!waiting ? View.GONE : View.VISIBLE);
                 boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
                 setTextIfChanged(keyStatus, hasKey ? "Credential stored on this device" : "No Android tunnel credential stored");
                 setTextIfChanged(start, RemoteService.running ? "Stop session" : "Start session");

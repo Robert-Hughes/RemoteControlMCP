@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-use subtle::ConstantTimeEq;
 
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
-pub const IPC_PORT: u16 = 61338;
-pub const MCP_PORT: u16 = 61337;
 pub const SHELL_UID: u32 = 2000;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -140,16 +137,6 @@ pub fn read_frame<T: serde::de::DeserializeOwned>(reader: &mut impl Read) -> io:
     reader.read_exact(&mut data)?;
     serde_json::from_slice(&data).map_err(io::Error::other)
 }
-pub fn valid_secret(secret: &str) -> bool {
-    secret.len() == 64
-        && secret
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-pub fn secrets_match(a: &str, b: &str) -> bool {
-    valid_secret(a) && valid_secret(b) && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,140 +189,6 @@ mod tests {
             serde_json::from_str::<Request>(r#"{"operation":"tap","x":1,"y":1,"command":"id"}"#)
                 .is_err()
         );
-    }
-    #[test]
-    fn tokens() {
-        let good = "a".repeat(64);
-        assert!(secrets_match(&good, &good));
-        assert!(!secrets_match(&good, &"b".repeat(64)));
-        assert!(!secrets_match("a", "a"));
-    }
-}
-pub fn nonce() -> io::Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-    Ok(bytes.iter().map(|v| format!("{v:02x}")).collect())
-}
-pub fn proof(secret: &str, side: &str, helper_nonce: &str, server_nonce: &str) -> String {
-    use hmac::{Hmac, Mac};
-    let mut mac =
-        Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
-    mac.update(format!("remote-control-mcp/v1/{side}/{helper_nonce}/{server_nonce}").as_bytes());
-    mac.finalize()
-        .into_bytes()
-        .iter()
-        .map(|v| format!("{v:02x}"))
-        .collect()
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Challenge {
-    pub nonce: String,
-    pub proof: String,
-}
-
-pub fn authenticate_helper(stream: &mut impl ReadWrite, secret: &str) -> io::Result<()> {
-    let helper_nonce: String = read_frame(stream)?;
-    if !valid_secret(&helper_nonce) {
-        return Err(io::Error::other("invalid challenge"));
-    }
-    let server_nonce = nonce()?;
-    write_frame(
-        stream,
-        &Challenge {
-            nonce: server_nonce.clone(),
-            proof: proof(secret, "server", &helper_nonce, &server_nonce),
-        },
-    )?;
-    let helper_proof: String = read_frame(stream)?;
-    if !secrets_match(
-        &helper_proof,
-        &proof(secret, "helper", &helper_nonce, &server_nonce),
-    ) {
-        return Err(io::Error::other("helper authentication failed"));
-    }
-    write_frame(stream, &Response::ok("authenticated"))
-}
-pub fn authenticate_server(stream: &mut impl ReadWrite, secret: &str) -> io::Result<()> {
-    let helper_nonce = nonce()?;
-    write_frame(stream, &helper_nonce)?;
-    let challenge: Challenge = read_frame(stream)?;
-    if !valid_secret(&challenge.nonce)
-        || !secrets_match(
-            &challenge.proof,
-            &proof(secret, "server", &helper_nonce, &challenge.nonce),
-        )
-    {
-        return Err(io::Error::other("server authentication failed"));
-    }
-    write_frame(
-        stream,
-        &proof(secret, "helper", &helper_nonce, &challenge.nonce),
-    )?;
-    let reply: Response = read_frame(stream)?;
-    if !reply.ok {
-        return Err(io::Error::other("helper authentication failed"));
-    }
-    Ok(())
-}
-pub trait ReadWrite: Read + Write {}
-impl<T: Read + Write> ReadWrite for T {}
-
-#[cfg(test)]
-mod handshake_tests {
-    use super::*;
-    use std::net::{Ipv4Addr, TcpListener, TcpStream};
-    use std::thread;
-    #[test]
-    fn mutual_authentication() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let secret = "a".repeat(64);
-        let copy = secret.clone();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            authenticate_helper(&mut stream, &copy).unwrap();
-            assert!(matches!(
-                read_frame::<Request>(&mut stream).unwrap(),
-                Request::Status
-            ));
-            write_frame(&mut stream, &Response::ok("authenticated")).unwrap();
-        });
-        let mut stream = TcpStream::connect(addr).unwrap();
-        authenticate_server(&mut stream, &secret).unwrap();
-        write_frame(&mut stream, &Request::Status).unwrap();
-        assert!(read_frame::<Response>(&mut stream).unwrap().ok);
-        server.join().unwrap();
-    }
-    #[test]
-    fn wrong_secret_refused() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            assert!(authenticate_helper(&mut stream, &"a".repeat(64)).is_err());
-        });
-        let mut stream = TcpStream::connect(addr).unwrap();
-        assert!(authenticate_server(&mut stream, &"b".repeat(64)).is_err());
-        drop(stream);
-        server.join().unwrap();
-    }
-}
-#[cfg(test)]
-mod replay_tests {
-    use super::*;
-
-    #[test]
-    fn response_is_bound_to_role_and_both_fresh_nonces() {
-        let secret = "a".repeat(64);
-        let a = "b".repeat(64);
-        let b = "c".repeat(64);
-        let c = "d".repeat(64);
-        let original = proof(&secret, "helper", &a, &b);
-        assert!(!secrets_match(&original, &proof(&secret, "server", &a, &b)));
-        assert!(!secrets_match(&original, &proof(&secret, "helper", &c, &b)));
-        assert!(!secrets_match(&original, &proof(&secret, "helper", &a, &c)));
-        assert!(!secrets_match(&original, &secret));
     }
 }
 #[cfg(target_os = "android")]

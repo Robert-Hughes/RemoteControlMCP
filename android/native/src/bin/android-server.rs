@@ -15,7 +15,7 @@ mod android {
     use serde::Deserialize;
     use std::{
         fs, io,
-        net::{TcpListener, TcpStream},
+        os::unix::net::{UnixListener, UnixStream},
         path::PathBuf,
         sync::{Arc, Mutex},
         thread,
@@ -25,7 +25,7 @@ mod android {
     #[derive(Clone)]
     struct Server {
         tool_router: ToolRouter<Self>,
-        connection: Arc<Mutex<Option<TcpStream>>>,
+        connection: Arc<Mutex<Option<UnixStream>>>,
         deadline: u64,
         device_info_path: PathBuf,
         allow_shell: bool,
@@ -60,7 +60,7 @@ mod android {
     #[tool_router]
     impl Server {
         fn new(
-            connection: Arc<Mutex<Option<TcpStream>>>,
+            connection: Arc<Mutex<Option<UnixStream>>>,
             deadline: u64,
             device_info_path: PathBuf,
             allow_shell: bool,
@@ -326,32 +326,44 @@ mod android {
                 .nth(1)
                 .ok_or("private directory required")?,
         );
-        let secret = fs::read_to_string(private.join("helper-secret"))?;
-        let secret = secret.trim().to_owned();
-        if !valid_secret(&secret) {
-            return Err("invalid helper secret".into());
-        }
         let allow_shell = args.iter().any(|a| a == "--allow-shell");
         let deadline =
             remote_control_android::boot_seconds().ok_or("clock unavailable")? + 24 * 60 * 60;
         let connection = Arc::new(Mutex::new(None));
         let conn = Arc::clone(&connection);
-        // A private MCP Unix socket is separate from the authenticated local helper transport.
-        // A single helper connection is accepted per owner-enabled session; no re-authentication after use.
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, IPC_PORT))?;
+        // Only the same-UID app's Binder bridge can reach this app-private filesystem socket.
+        // That bridge authenticates UID 2000 on the actual Binder transaction and consumes
+        // one attachment per explicitly started session.
+        let helper_path = private.join("helper.sock");
+        if helper_path.exists() {
+            fs::remove_file(&helper_path)?;
+        }
+        let listener = UnixListener::bind(&helper_path)?;
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&helper_path, fs::Permissions::from_mode(0o600))?;
         thread::spawn(move || {
-            for socket in listener.incoming() {
-                let Ok(mut socket) = socket else { continue };
-                let _ = socket.set_read_timeout(Some(Duration::from_secs(3)));
-                let _ = socket.set_write_timeout(Some(Duration::from_secs(3)));
-                if authenticate_helper(&mut socket, &secret).is_ok() {
-                    let _ = socket.set_read_timeout(Some(Duration::from_secs(35)));
-                    let _ = socket.set_write_timeout(Some(Duration::from_secs(8)));
-                    *conn.lock().unwrap() = Some(socket);
-                    eprintln!("Android shell helper authenticated");
-                    break;
+            while let Ok((socket, _)) = listener.accept() {
+                use std::os::fd::AsRawFd;
+                let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+                let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+                if unsafe {
+                    libc::getsockopt(
+                        socket.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_PEERCRED,
+                        (&mut cred as *mut libc::ucred).cast(),
+                        &mut length,
+                    )
+                } != 0
+                    || cred.uid != unsafe { libc::getuid() }
+                {
+                    continue;
                 }
-                eprintln!("Unauthenticated helper connection refused");
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(35)));
+                let _ = socket.set_write_timeout(Some(Duration::from_secs(8)));
+                *conn.lock().unwrap() = Some(socket);
+                eprintln!("Android shell helper authenticated");
+                break;
             }
         });
         let socket_path = private.join("mcp.sock");

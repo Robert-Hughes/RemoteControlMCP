@@ -5,8 +5,7 @@ use remote_control_android::*;
 use std::io;
 #[cfg(target_os = "android")]
 use std::{
-    io::{BufRead, Read},
-    net::{SocketAddr, TcpStream},
+    io::Read,
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, Stdio},
     thread,
@@ -52,7 +51,7 @@ fn run_fixed(program: &str, args: &[&str], limit: usize) -> io::Result<Vec<u8>> 
 }
 
 #[cfg(target_os = "android")]
-fn run_shell(command: &str, timeout_ms: u32, socket: &TcpStream) -> io::Result<String> {
+fn run_shell(command: &str, timeout_ms: u32, peer_fd: std::os::fd::RawFd) -> io::Result<String> {
     struct Group(std::process::Child);
     impl Drop for Group {
         fn drop(&mut self) {
@@ -119,7 +118,7 @@ fn run_shell(command: &str, timeout_ms: u32, socket: &TcpStream) -> io::Result<S
             );
         }
         let mut pollfd = libc::pollfd {
-            fd: socket.as_raw_fd(),
+            fd: peer_fd,
             events: libc::POLLIN | libc::POLLRDHUP,
             revents: 0,
         };
@@ -145,7 +144,7 @@ fn run_shell(command: &str, timeout_ms: u32, socket: &TcpStream) -> io::Result<S
     ))
 }
 #[cfg(target_os = "android")]
-fn execute(request: Request, allow_shell: bool, socket: &TcpStream) -> Response {
+fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> Response {
     if !request.validate() {
         return Response::error("out-of-range input");
     }
@@ -197,7 +196,7 @@ fn execute(request: Request, allow_shell: bool, socket: &TcpStream) -> Response 
             if !allow_shell {
                 return Response::error("Shell not enabled for this helper.");
             }
-            run_shell(&command, timeout_ms, socket)
+            run_shell(&command, timeout_ms, peer_fd)
         }
         Request::Stop => return Response::ok("stopping"),
     };
@@ -215,33 +214,60 @@ fn main() -> io::Result<()> {
     return Err(io::Error::other("Android only"));
     #[cfg(target_os = "android")]
     {
-        let mut secret = String::new();
-        io::stdin().lock().read_line(&mut secret)?;
-        let secret = secret.trim();
-        if !valid_secret(secret) {
-            return Err(io::Error::other("invalid setup secret"));
+        let args: Vec<String> = std::env::args().collect();
+        if args.len() == 1 || args.get(1).is_some_and(|s| s == "--binder-start") {
+            // Installed ELF path is package-managed and read-only. Discover sibling base.apk
+            // from our own executable path; nothing needs to be supplied by the PC.
+            let path = std::env::current_exe()?;
+            let apk = path
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .ok_or_else(|| io::Error::other("Installed APK path not found"))?
+                .join("base.apk");
+            if !apk.is_file() {
+                return Err(io::Error::other("Installed APK missing"));
+            }
+            if !detach()? {
+                return Ok(());
+            }
+            let error = Command::new("/system/bin/app_process")
+                .arg(format!("-Djava.class.path={}", apk.display()))
+                .arg("/system/bin")
+                .arg("--nice-name=remotecontrolmcp-helper")
+                .arg("org.remotecontrolmcp.android.ShellBootstrap")
+                .exec();
+            return Err(error);
         }
-        let mut socket = TcpStream::connect_timeout(
-            &SocketAddr::from(([127, 0, 0, 1], IPC_PORT)),
-            Duration::from_secs(3),
-        )?;
-        socket.set_write_timeout(Some(Duration::from_secs(8)))?;
-        socket.set_read_timeout(Some(Duration::from_secs(25 * 60 * 60)))?;
-        authenticate_server(&mut socket, secret)?;
+        if !args.get(1).is_some_and(|s| s == "--binder-worker") {
+            return Err(io::Error::other("Binder worker/launcher mode required"));
+        }
+        // Worker is a subprocess of the authenticated shell-side Java Binder broker.
+        // It accepts framed requests only on inherited stdin/stdout, no listening socket.
+        let parent = unsafe { libc::getppid() };
+        if parent <= 1
+            || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0
+            || unsafe { libc::getppid() } != parent
+        {
+            return Err(io::Error::other("Binder broker not supervising worker"));
+        }
         let deadline =
             boot_seconds().ok_or_else(|| io::Error::other("clock unavailable"))? + 24 * 60 * 60;
-        if std::env::args().any(|a| a == "--detach") && !detach()? {
-            return Ok(());
-        }
-        let allow_shell = std::env::args().any(|a| a == "--allow-shell");
+        let mut input = io::stdin().lock();
+        let mut output = io::stdout().lock();
         loop {
-            let request: Request = read_frame(&mut socket)?;
+            let request: Request = match read_frame(&mut input) {
+                Ok(r) => r,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e),
+            };
             if boot_seconds().is_none_or(|now| now >= deadline) {
                 break;
             }
             let stopping = matches!(request, Request::Stop);
-            let reply = execute(request, allow_shell, &socket);
-            write_frame(&mut socket, &reply)?;
+            let reply = execute(request, true, libc::STDIN_FILENO);
+            write_frame(&mut output, &reply)?;
+            std::io::Write::flush(&mut output)?;
             if stopping {
                 break;
             }
