@@ -4,7 +4,7 @@
 
 The Android target is a native arm64 application plus a separate ADB-initiated shell helper. It intentionally does not depend on Shizuku, root, accessibility services, a VPN, or changes to the Windows/Unix desktop server. It shares the desktop Rust MCP protocol bootstrap and ping contract, uses the same `rmcp` version, ToolRouter, Streamable HTTP transport, and typed JSON schemas. Desktop GUI, process-launch and filesystem tools retain their previous behaviour.
 
-The Android prototype has been tested on a physical Android 17 device. The first local-only build installed successfully, ran the native MCP server as an ordinary app UID and the helper as UID 2000; actual initialize, tools/list, ping, helper_status and device_info calls succeeded over private Unix HTTP. Wrong helper credentials were refused; out-of-range input was rejected without sending any simulated input. The helper detached from ADB (PPID 1). See the test checklist below for what still needs validation.
+The Android prototype has been tested on a physical Android 17 foldable. The local-only build installed successfully, ran the native MCP server as an ordinary app UID and the helper as UID 2000; actual initialize, tools/list, ping, helper_status and device_info calls succeeded over private Unix HTTP. Wrong helper credentials were refused; out-of-range input was rejected without sending simulated input. The helper detached from ADB (PPID 1). A valid MCP tap opened the app's audit dialog, swipe operated within it, Back dismissed it, and screenshot returned a valid full-resolution PNG. UI Stop and force-stop removed native app/helper processes and closed the MCP socket. The packaged official ARM64 tunnel runtime executed its version command through the native launcher under the app UID. A separate credential-free debug probe confirmed native bionic DNS and TLS 1.3 to OpenAI, with HTTP 401 expected without authorisation. External credentialed tool calls still need an owner-approved separate tunnel.
 
 ## Architecture
 
@@ -71,7 +71,7 @@ cd android
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-The APK packages the Rust executable as an extracted native library called libandroid_server.so, allowing execution from the package-managed executable directory rather than writable app data. The separate native helper is built at `android/native/target/aarch64-linux-android/release/android-helper`. Release builds must be signed with an owner-controlled, non-debug signing key outside the repository. The debug APK supports development-only run-as, so tunnel key import and tunnel launch are disabled in debuggable builds. Before real provisioning, uninstall the debug test APK and install a separately signed, non-debuggable release; do not sign a production build with the debug key.
+The APK packages the Rust executable as an extracted native library called libandroid_server.so, allowing execution from the package-managed executable directory rather than writable app data. The separate native helper is built at `android/native/target/aarch64-linux-android/release/android-helper`. Release builds must be signed with an owner-controlled, non-debug signing key outside the repository. The debug APK supports development-only run-as, so tunnel key import and tunnel launch are disabled in debuggable builds. Before real provisioning, uninstall the debug test APK and install a separately signed, non-debuggable release; do not sign a production build with the debug key. Build using assembleRelease. With a dedicated owner-controlled signing keystore outside the checkout, use `android/scripts/Sign-AndroidRelease.ps1 -Keystore <path>`; signing prompts for its password interactively, checks that the APK is not debuggable and verifies its signature. Back up the signing keystore securely to retain the ability to install future updates.
 
 1. Open Remote Control MCP. Start a local session and grant the notification permission if needed.
 2. Start the helper from the PC using the displayed one-time token: `android/scripts/Start-AndroidHelper.ps1`. It reads the token with a secure console prompt, pushes the helper to a dedicated shell-accessible path, starts it via stdin authentication, detaches it after authentication and removes the staged executable. Supply -Serial if multiple ADB devices are attached.
@@ -95,6 +95,7 @@ run
 --control-plane.api-key=file:<private key file>
 --mcp.server-url=channel=main,url=http://localhost/mcp,unix-socket=<private mcp.sock>
 --health.unix-socket=<private health.sock>
+--control-plane.poll-channel=main
 --harpoon.hosts-include-loopback=false
 --harpoon.hosts-include-private=false
 --mcp.oauth-discovery=disabled
@@ -102,12 +103,12 @@ run
 --log.format=json
 ```
 
-No Harpoon targets are configured. Raw tunnel logs are discarded instead of exposing credentials or call contents. The app logs only process lifecycle and health status. It polls /readyz over the private health socket; HTTP 200 means the runtime reports ready, not necessarily that a remote tool call has been verified. The native launcher installs a parent-death signal before exec, and Stop forcibly terminates both app-owned children. Android's network and battery policies still apply; actual off-Wi-Fi, screen-off and process-restart resilience must be tested before considering it production-ready.
+No Harpoon targets are configured. Raw tunnel logs are discarded instead of exposing credentials or call contents. The app logs only process lifecycle and health status. It polls /readyz and /health/control-plane over the private health socket; HTTP 200 means runtime readiness, and healthy control-plane polling requires evidence of a successful authenticated poll. Neither alone establishes that a remote tool call was delivered. The native launcher installs a parent-death signal before exec, and Stop forcibly terminates both app-owned children. Android's network and battery policies still apply; actual off-Wi-Fi, screen-off and process-restart resilience must be tested before considering it production-ready.
 
 ## Validation checklist
 
 - Host: cargo fmt --check, cargo test --locked --offline, cargo clippy --locked --offline --all-targets -- -D warnings in android/native (six protocol tests including incorrect secret and role/nonce-bound replay checks).
 - Android cross-compile: cargo clippy and release build for aarch64-linux-android with NDK linker; Debug and unsigned non-debuggable release APK assembled; 16 KiB ELF load alignment and release APK zip alignment checked.
 - Physical handset: installed prototype, app sandbox and socket permissions confirmed, wrong helper token refused, correct helper detached at shell UID, exact MCP tool list and read-only smoke checks verified.
-- Further physical tests with owner permission: revised foreground-service lifecycle, Stop and parent-death cleanup, screenshot of a nonsensitive screen (including unfolded device), tap/swipe/key on a designated test screen, network sleep/change while tunnel runs.
+- Physical app-only interaction and lifecycle tests: actual unfolded-screen PNG, tap/swipe/key on the app's audit dialog, explicit Stop and force-stop cleanup verified. Test screen-off/network changes during a separately provisioned real tunnel session before persistent use.
 - External provisioning: obtain a separate owner-approved tunnel registration/key first; then check runtime health, actual remote tool calls, owner Stop revocation, and no impact on desktop sessions. Do not claim remote connection tested without a valid authorised tunnel.

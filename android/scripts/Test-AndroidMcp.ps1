@@ -11,18 +11,18 @@ function Invoke-Mcp([hashtable]$message,[string]$session) {
     if($session){$http+="Mcp-Session-Id: $session`r`nMCP-Protocol-Version: 2025-03-26`r`n"}
     $http+="Content-Length: $([Text.Encoding]::UTF8.GetByteCount($body))`r`n`r`n$body"
     $psi=[Diagnostics.ProcessStartInfo]::new($adb)
-    foreach($arg in ($adbArgs + @('shell','-T','run-as',$package,'toybox','nc','-U','-q','3','-W','3',$path))) { $psi.ArgumentList.Add($arg) }
+    foreach($arg in ($adbArgs + @('shell','-T','run-as',$package,'toybox','nc','-U','-q','15','-W','15',$path))) { $psi.ArgumentList.Add($arg) }
     $psi.RedirectStandardInput=$true; $psi.RedirectStandardOutput=$true
     $psi.RedirectStandardError=$true; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
     $p=[Diagnostics.Process]::Start($psi)
+    $output=$p.StandardOutput.ReadToEndAsync()
+    $stderr=$p.StandardError.ReadToEndAsync()
     $bytes=[Text.Encoding]::UTF8.GetBytes($http)
     $p.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
     $p.StandardInput.BaseStream.Flush()
-    Start-Sleep -Milliseconds 500
+    if(!$p.WaitForExit(20000)){ $p.Kill(); throw 'MCP smoke request timed out' }
     $p.StandardInput.Close()
-    $reply=$p.StandardOutput.ReadToEnd()
-    if(!$p.WaitForExit(5000)){ $p.Kill(); throw 'MCP smoke request timed out' }
-    $reply
+    $output.GetAwaiter().GetResult()
 }
 
 function Read-Result($http) {

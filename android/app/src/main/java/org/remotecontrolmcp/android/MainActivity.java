@@ -77,6 +77,12 @@ public final class MainActivity extends Activity {
         audit.setText("View recent audit");
         layout.addView(audit);
         audit.setOnClickListener(v -> showAudit());
+        if (debugBuild) {
+            Button diagnostic = new Button(this);
+            diagnostic.setText("Native runtime diagnostics");
+            layout.addView(diagnostic);
+            diagnostic.setOnClickListener(v -> runNativeDiagnostics(diagnostic));
+        }
         scroll.addView(layout);
         setContentView(scroll);
 
@@ -137,6 +143,58 @@ public final class MainActivity extends Activity {
         });
     }
 
+    // Provisioning is disabled on debug builds, but a credential-free probe can
+    // validate the runtime from the real app process/SELinux domain.
+    private void runNativeDiagnostics(Button button) {
+        if (!debugBuild || RemoteService.running) return;
+        button.setEnabled(false);
+        new Thread(() -> {
+            String result;
+            try {
+                File dir=new File(getApplicationInfo().nativeLibraryDir);
+                File launcher=new File(dir,"libandroid_server.so");
+                File runtime=new File(dir,"libtunnel_client.so");
+                File probe=new File(dir,"libtunnel_dns_probe.so");
+                String version=diagnosticCommand(new String[] {launcher.getAbsolutePath(),"--exec-tunnel",runtime.getAbsolutePath(),"--version"});
+                String network=probe.isFile() ? diagnosticCommand(new String[] {probe.getAbsolutePath()}) : "No debug-only network probe packaged";
+                result=version+"\n"+network;
+            } catch(Exception e) { result="Native diagnostic failed: "+e.getClass().getSimpleName(); }
+            try (FileWriter writer=new FileWriter(new File(getFilesDir(),"diagnostics.txt"),false)) { writer.write(result); }
+            catch(IOException ignored) { }
+            final String message=result;
+            runOnUiThread(() -> {
+                button.setEnabled(true);
+                if (!isFinishing()) new AlertDialog.Builder(this).setTitle("Native runtime diagnostics")
+                        .setMessage(message).setPositiveButton("Close",null).show();
+            });
+        },"Android native diagnostic").start();
+    }
+
+    private String diagnosticCommand(String[] command) throws Exception {
+        ProcessBuilder builder=new ProcessBuilder(command).redirectErrorStream(true);
+        builder.environment().put("GODEBUG","netdns=cgo+1");
+        builder.environment().put("HOME",getFilesDir().getAbsolutePath());
+        java.lang.Process child=builder.start();
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        Thread reader=new Thread(() -> {
+            try(InputStream in=child.getInputStream()) {
+                byte[] buffer=new byte[1024]; int n;
+                while((n=in.read(buffer))!=-1) {
+                    if(out.size()+n>4096) { child.destroyForcibly(); break; }
+                    out.write(buffer,0,n);
+                }
+            } catch(IOException ignored) { }
+        });
+        reader.start();
+        if(!child.waitFor(20,java.util.concurrent.TimeUnit.SECONDS)) {
+            child.destroyForcibly();
+            reader.join(1000);
+            throw new IOException("Diagnostic timed out");
+        }
+        reader.join(1000);
+        if(reader.isAlive() || child.exitValue()!=0) throw new IOException("Diagnostic process failed");
+        return out.toString(java.nio.charset.StandardCharsets.UTF_8.name()).trim();
+    }
     private static void setTextIfChanged(TextView view, String value) {
         if (!value.contentEquals(view.getText())) view.setText(value);
     }
