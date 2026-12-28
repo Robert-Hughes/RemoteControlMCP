@@ -1,6 +1,6 @@
 # Remote Control MCP
 
-A lightweight Windows GUI application that also hosts a Model Context Protocol (MCP) server over loopback Streamable HTTP.
+A lightweight cross-platform desktop GUI application that hosts a Model Context Protocol (MCP) server over loopback Streamable HTTP. A separate Android target shares the Rust MCP protocol while keeping shell-level operations in an explicitly enabled, authenticated helper; see [Android architecture and setup](docs/ANDROID.md).
 
 ## Architecture
 

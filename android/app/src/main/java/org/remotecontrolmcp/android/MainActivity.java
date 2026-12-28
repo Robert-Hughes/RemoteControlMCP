@@ -1,0 +1,174 @@
+package org.remotecontrolmcp.android;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.Insets;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+
+public final class MainActivity extends Activity {
+    private static final int PICK_KEY = 100;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private TextView status, secret, keyStatus;
+    private CheckBox tunnel;
+    private Button start, stop, importKey, forgetKey;
+    private EditText tunnelId;
+    private boolean codeVisible;
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int)(24 * getResources().getDisplayMetrics().density);
+        layout.setPadding(pad, pad, pad, pad);
+        layout.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets system = insets.getInsets(WindowInsets.Type.systemBars());
+                v.setPadding(pad + system.left, pad + system.top, pad + system.right, pad + system.bottom);
+            }
+            return insets;
+        });
+        TextView heading = new TextView(this);
+        heading.setText("Remote Control MCP");
+        heading.setTextSize(26);
+        layout.addView(heading);
+        TextView info = new TextView(this);
+        info.setText("Disabled by default. An enabled session can capture the screen and operate navigation controls through a separately started ADB shell helper. Sessions expire after 24 hours. Never share the one-time setup code. Stop removes access.");
+        info.setTextSize(16);
+        layout.addView(info);
+        tunnel = new CheckBox(this);
+        tunnel.setText("Enable separately provisioned OpenAI tunnel");
+        tunnel.setChecked(false);
+        layout.addView(tunnel);
+        tunnelId = new EditText(this);
+        tunnelId.setSingleLine();
+        tunnelId.setHint("Android tunnel ID");
+        tunnelId.setText(getSharedPreferences("tunnel", MODE_PRIVATE).getString("id", ""));
+        layout.addView(tunnelId);
+        keyStatus = new TextView(this);
+        layout.addView(keyStatus);
+        importKey = new Button(this);
+        importKey.setText("Import Android tunnel key");
+        layout.addView(importKey);
+        forgetKey = new Button(this);
+        forgetKey.setText("Forget tunnel key");
+        layout.addView(forgetKey);
+        start = new Button(this);
+        start.setText("Start session");
+        layout.addView(start);
+        stop = new Button(this);
+        stop.setText("Stop session");
+        layout.addView(stop);
+        status = new TextView(this);
+        status.setTextSize(16);
+        layout.addView(status);
+        secret = new TextView(this);
+        secret.setTextIsSelectable(true);
+        secret.setTextSize(14);
+        layout.addView(secret);
+        Button audit = new Button(this);
+        audit.setText("View recent audit");
+        layout.addView(audit);
+        audit.setOnClickListener(v -> showAudit());
+        scroll.addView(layout);
+        setContentView(scroll);
+
+        importKey.setOnClickListener(v -> {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            picker.setType("*/*");
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(picker, PICK_KEY);
+        });
+        forgetKey.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Forget this phone's tunnel key?")
+                .setMessage("This removes its local copy only. Revoke the corresponding key in OpenAI's tunnel portal if necessary.")
+                .setPositiveButton("Forget", (d,w) -> { new File(getFilesDir(),"tunnel.key").delete(); })
+                .setNegativeButton("Cancel", null).show());
+
+        start.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 11);
+                return;
+            }
+            if (tunnel.isChecked()) {
+                String id = tunnelId.getText().toString().trim();
+                if (!id.matches("[A-Za-z0-9_-]{1,128}") || !new File(getFilesDir(),"tunnel.key").isFile()) {
+                    Toast.makeText(this,"Enter a separate Android tunnel ID and import its key first",Toast.LENGTH_LONG).show();
+                    return;
+                }
+                getSharedPreferences("tunnel", MODE_PRIVATE).edit().putString("id", id).apply();
+                new AlertDialog.Builder(this).setTitle("Enable remote tunnel?")
+                        .setMessage("This permits authenticated remote MCP calls during this session. You can stop access from this app or its persistent notification.")
+                        .setPositiveButton("Start", (d,w) -> startSession(true))
+                        .setNegativeButton("Cancel", null).show();
+            } else startSession(false);
+        });
+        stop.setOnClickListener(v -> stopService(new Intent(this, RemoteService.class)));
+        handler.post(new Runnable() {
+            public void run() {
+                setTextIfChanged(status, RemoteService.status + "\n" + RemoteService.tunnelStatus);
+                String code = RemoteService.setupCode;
+                setTextIfChanged(secret, code.isEmpty() ? "" : "One-time ADB helper setup code:\n" + code);
+                // Avoid copying even the ephemeral setup token into screenshots or recents.
+                if (codeVisible != !code.isEmpty()) {
+                    codeVisible = !code.isEmpty();
+                    if (!codeVisible) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+                boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
+                setTextIfChanged(keyStatus,hasKey ? "Android tunnel key imported" : "No Android tunnel key");
+                start.setEnabled(!RemoteService.running);
+                stop.setEnabled(RemoteService.running);
+                tunnel.setEnabled(!RemoteService.running);
+                tunnelId.setEnabled(!RemoteService.running && tunnel.isChecked());
+                importKey.setEnabled(!RemoteService.running && tunnel.isChecked());
+                forgetKey.setEnabled(!RemoteService.running && hasKey);
+                handler.postDelayed(this, 500);
+            }
+        });
+    }
+
+    private static void setTextIfChanged(TextView view, String value) {
+        if (!value.contentEquals(view.getText())) view.setText(value);
+    }
+    private void startSession(boolean withTunnel) {
+        startForegroundService(new Intent(this, RemoteService.class).setAction(RemoteService.START).putExtra("tunnel", withTunnel));
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request != PICK_KEY || result != RESULT_OK || data == null || data.getData() == null || RemoteService.running) return;
+        try (InputStream in = getContentResolver().openInputStream(data.getData())) {
+            if (in == null) throw new IOException("No file stream");
+            byte[] bytes = in.readNBytes(65537);
+            if (bytes.length == 0 || bytes.length > 65536) throw new IOException("Invalid key file size");
+            File dst = new File(getFilesDir(),"tunnel.key");
+            File tmp = new File(getFilesDir(),"tunnel.key.importing");
+            try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(bytes); }
+            android.system.Os.chmod(tmp.getAbsolutePath(), 0600);
+            if (!tmp.renameTo(dst)) throw new IOException("Cannot save key file");
+            java.util.Arrays.fill(bytes, (byte)0);
+        } catch (Exception e) {
+            new File(getFilesDir(),"tunnel.key.importing").delete();
+            Toast.makeText(this,"Could not import key",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void showAudit() {
+        String text = "No recorded operations";
+        try (RandomAccessFile file = new RandomAccessFile(new File(getFilesDir(),"audit.log"),"r")) {
+            long length = file.length(), start = Math.max(0,length - 8192);
+            file.seek(start);
+            byte[] data = new byte[(int)(length-start)]; file.readFully(data);
+            text = new String(data,java.nio.charset.StandardCharsets.UTF_8);
+        } catch(IOException ignored) { }
+        new AlertDialog.Builder(this).setTitle("Session audit").setMessage(text).setPositiveButton("Close",null).show();
+    }
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+}

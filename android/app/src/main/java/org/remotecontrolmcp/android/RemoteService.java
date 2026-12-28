@@ -1,0 +1,213 @@
+package org.remotecontrolmcp.android;
+
+import android.app.*;
+import android.content.*;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class RemoteService extends Service {
+    public static final String START = "start", STOP = "stop";
+    static volatile String status = "Disabled", tunnelStatus = "Tunnel disabled", setupCode = "";
+    static volatile boolean running = false;
+    private java.lang.Process server, tunnel;
+    private final AtomicBoolean stopping = new AtomicBoolean();
+    private File session;
+    private final Handler deadline = new Handler(Looper.getMainLooper());
+    private long expires;
+    private final Runnable watchdog = new Runnable() {
+        public void run() {
+            if (!running || stopping.get()) return;
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (SystemClock.elapsedRealtime() >= expires || !nm.areNotificationsEnabled() ||
+                nm.getNotificationChannel("session").getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                stopSelf(); return;
+            }
+            deadline.postDelayed(this, 10000);
+        }
+    };
+    private final Object auditLock = new Object(), lifecycle = new Object();
+
+    @Override public IBinder onBind(Intent i) { return null; }
+
+    @Override public int onStartCommand(Intent i, int flags, int id) {
+        if (i == null || STOP.equals(i.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (running) return START_NOT_STICKY;
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            status = "Notification permission required for visible sessions";
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        boolean enableTunnel = i.getBooleanExtra("tunnel", false);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("session", "Remote control session", NotificationManager.IMPORTANCE_LOW));
+        // A blocked channel is not a visible owner control. Do not run hidden.
+        if (!nm.areNotificationsEnabled() || nm.getNotificationChannel("session").getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            status = "Enable session notifications before starting";
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        PendingIntent stop = PendingIntent.getService(this, 1,
+                new Intent(this, RemoteService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(this, "session")
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("Remote Control MCP enabled")
+                .setContentText("Tap to inspect; Stop disables access.")
+                .setContentIntent(open).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
+        startForeground(1, n);
+        running = true;
+        stopping.set(false);
+        status = "Starting local session";
+        tunnelStatus = enableTunnel ? "Tunnel requested" : "Tunnel disabled";
+        expires = SystemClock.elapsedRealtime() + 24 * 60 * 60 * 1000L;
+        deadline.post(watchdog);
+        try {
+            session = new File(getFilesDir(), "session");
+            if (!session.isDirectory() && !session.mkdir()) throw new IOException("Cannot create private session");
+            android.system.Os.chmod(session.getAbsolutePath(), 0700);
+            byte[] random = new byte[32]; new SecureRandom().nextBytes(random);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : random) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+            setupCode = hex.toString();
+            File secret = new File(session, "helper-secret");
+            try (FileOutputStream out = new FileOutputStream(secret, false)) {
+                out.write(setupCode.getBytes(StandardCharsets.US_ASCII));
+            }
+            android.system.Os.chmod(secret.getAbsolutePath(), 0600);
+            File binary = new File(getApplicationInfo().nativeLibraryDir, "libandroid_server.so");
+            server = new ProcessBuilder(binary.getAbsolutePath(), session.getAbsolutePath())
+                    .redirectErrorStream(true).start();
+            java.lang.Process active = server;
+            new Thread(() -> watchServer(active, enableTunnel), "MCP monitor").start();
+        } catch (Exception e) {
+            status = "Start failed: " + e.getClass().getSimpleName();
+            audit(status);
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void watchServer(java.lang.Process p, boolean enableTunnel) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (stopping.get()) break;
+                audit(line);
+                if (line.equals("Android MCP private socket listening")) {
+                    status = "Local MCP ready; start helper via ADB";
+                    if (enableTunnel) startTunnel();
+                } else if (line.equals("Android shell helper authenticated")) {
+                    status = "Shell helper authenticated";
+                    setupCode = "";
+                    new File(session, "helper-secret").delete();
+                } else if (line.equals("Android shell helper disconnected")) {
+                    status = "Shell helper disconnected; stop and restart to reattach";
+                }
+            }
+        } catch (IOException ignored) { }
+        if (!stopping.get()) {
+            status = "MCP server stopped";
+            stopSelf();
+        }
+    }
+
+    private void audit(String line) {
+        // The native server emits only fixed operation/status names; the tunnel's raw logs
+        // are deliberately never retained (they can contain credentials or request details).
+        synchronized (auditLock) {
+            File log = new File(getFilesDir(), "audit.log");
+            if (log.length() > 1024 * 1024L) {
+                File old = new File(getFilesDir(), "audit.old");
+                old.delete(); log.renameTo(old);
+            }
+            try (FileWriter writer = new FileWriter(log, true)) {
+                writer.write(System.currentTimeMillis() + " " + line + "\n");
+            } catch (IOException ignored) { }
+        }
+    }
+
+    private void startTunnel() {
+        synchronized (lifecycle) {
+            if (stopping.get()) return;
+            String id = getSharedPreferences("tunnel", MODE_PRIVATE).getString("id", "");
+            File binary = new File(getApplicationInfo().nativeLibraryDir, "libtunnel_client.so");
+            File key = new File(getFilesDir(), "tunnel.key");
+            if (!id.matches("[A-Za-z0-9_-]{1,128}") || !key.isFile() || key.length() == 0 || !binary.isFile()) {
+                tunnelStatus = "Tunnel not configured or runtime missing";
+                audit(tunnelStatus);
+                return;
+            }
+            try {
+                File health = new File(session, "health.sock");
+                health.delete();
+                File launcher = new File(getApplicationInfo().nativeLibraryDir, "libandroid_server.so");
+                // The same UID-owned native launcher installs a parent-death signal then execs
+                // the official runtime. The privileged helper never receives the key or tunnel ID.
+                ProcessBuilder pb = new ProcessBuilder(launcher.getAbsolutePath(), "--exec-tunnel", binary.getAbsolutePath(),
+                        "run", "--control-plane.tunnel-id=" + id, "--control-plane.api-key=file:" + key.getAbsolutePath(),
+                        "--mcp.server-url=channel=main,url=http://localhost/mcp,unix-socket=" + new File(session,"mcp.sock").getAbsolutePath(),
+                        "--health.unix-socket=" + health.getAbsolutePath(),
+                        "--harpoon.hosts-include-loopback=false", "--harpoon.hosts-include-private=false",
+                        "--mcp.oauth-discovery=disabled", "--log.http-raw-unsafe=false", "--log.format=json");
+                pb.environment().put("HOME", getFilesDir().getAbsolutePath());
+                pb.environment().put("XDG_CONFIG_HOME", getFilesDir().getAbsolutePath());
+                pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+                pb.environment().put("GODEBUG", "netdns=cgo");
+                tunnel = pb.redirectErrorStream(true).start();
+                tunnelStatus = "Tunnel runtime starting";
+                audit(tunnelStatus);
+                java.lang.Process active = tunnel;
+                new Thread(() -> watchTunnel(active), "Tunnel monitor").start();
+            } catch (Exception e) {
+                tunnelStatus = "Tunnel could not start: " + e.getClass().getSimpleName();
+                audit(tunnelStatus);
+            }
+        }
+    }
+
+    private void watchTunnel(java.lang.Process active) {
+        // Drain output to prevent child blocked on a pipe; never write raw logs to storage or logcat.
+        try (InputStream in = active.getInputStream()) {
+            byte[] buffer = new byte[4096];
+            while (in.read(buffer) != -1) { /* discard raw output */ }
+            int code = active.waitFor();
+            if (!stopping.get()) {
+                tunnelStatus = "Tunnel stopped (exit " + code + ")";
+                audit(tunnelStatus);
+            }
+        } catch (IOException | InterruptedException ignored) { }
+    }
+
+    @Override public void onDestroy() {
+        deadline.removeCallbacksAndMessages(null);
+        stopping.set(true);
+        synchronized (lifecycle) {
+            if (tunnel != null) tunnel.destroyForcibly();
+            if (server != null) server.destroyForcibly();
+        }
+        running = false;
+        setupCode = "";
+        if (session != null) {
+            new File(session, "helper-secret").delete();
+            new File(session, "mcp.sock").delete();
+            new File(session, "health.sock").delete();
+        }
+        audit("Session stopped");
+        status = "Disabled";
+        tunnelStatus = "Tunnel disabled";
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        super.onDestroy();
+    }
+}

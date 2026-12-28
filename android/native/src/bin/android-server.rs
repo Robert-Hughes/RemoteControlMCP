@@ -1,0 +1,241 @@
+#[cfg(target_os = "android")]
+#[path = "../../../../src/protocol.rs"]
+mod protocol;
+#[cfg(target_os = "android")]
+mod android {
+    use remote_control_android::*;
+    use rmcp::{
+        ServerHandler,
+        handler::server::tool::ToolRouter,
+        handler::server::wrapper::Parameters,
+        model::{CallToolResult, ContentBlock, ServerInfo},
+        tool, tool_handler, tool_router,
+    };
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+    use std::{
+        fs, io,
+        net::{TcpListener, TcpStream},
+        path::PathBuf,
+        sync::{Arc, Mutex},
+        thread,
+        time::Duration,
+    };
+
+    #[derive(Clone)]
+    struct Server {
+        tool_router: ToolRouter<Self>,
+        connection: Arc<Mutex<Option<TcpStream>>>,
+        deadline: u64,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Tap {
+        x: u32,
+        y: u32,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Swipe {
+        x1: u32,
+        y1: u32,
+        x2: u32,
+        y2: u32,
+        duration_ms: u32,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct KeyInput {
+        key: Key,
+    }
+
+    #[tool_router]
+    impl Server {
+        fn new(connection: Arc<Mutex<Option<TcpStream>>>, deadline: u64) -> Self {
+            Self {
+                tool_router: Self::tool_router(),
+                connection,
+                deadline,
+            }
+        }
+
+        fn execute(&self, req: Request) -> CallToolResult {
+            if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
+                return CallToolResult::error(vec![ContentBlock::text("Owner session expired.")]);
+            }
+            if !req.validate() {
+                return CallToolResult::error(vec![ContentBlock::text(
+                    "Invalid coordinates or duration.",
+                )]);
+            }
+            eprintln!("android request: {}", req.name());
+            let mut guard = self.connection.lock().unwrap();
+            let Some(socket) = guard.as_mut() else {
+                return CallToolResult::error(vec![ContentBlock::text(
+                    "Shell helper not attached.",
+                )]);
+            };
+            let result = write_frame(socket, &req).and_then(|_| read_frame::<Response>(socket));
+            match result {
+                Ok(r) if r.ok => {
+                    if matches!(req, Request::Screenshot) {
+                        CallToolResult::success(vec![ContentBlock::image(r.text, "image/png")])
+                    } else {
+                        CallToolResult::success(vec![ContentBlock::text(r.text)])
+                    }
+                }
+                Ok(r) => CallToolResult::error(vec![ContentBlock::text(r.text)]),
+                Err(_) => {
+                    *guard = None;
+                    eprintln!("Android shell helper disconnected");
+                    CallToolResult::error(vec![ContentBlock::text("Shell helper disconnected.")])
+                }
+            }
+        }
+
+        #[tool(description = "Get instructions for the Android MCP server.")]
+        async fn get_instructions(&self) -> CallToolResult {
+            CallToolResult::success(vec![ContentBlock::text(
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports the Android OS version. tap, swipe, key and screenshot operate via the authenticated shell helper; private app data, arbitrary commands, and root access are unsupported. Get owner approval before simulated input.",
+            )])
+        }
+        #[tool(description = "Check the ordinary Android app MCP server.")]
+        async fn ping(&self) -> CallToolResult {
+            CallToolResult::success(vec![ContentBlock::text(crate::protocol::PING_RESPONSE)])
+        }
+        #[tool(description = "Check whether the shell-UID helper is authenticated.")]
+        async fn helper_status(&self) -> CallToolResult {
+            self.execute(Request::Status)
+        }
+        #[tool(
+            description = "Read Android release version, not device serials or personal information."
+        )]
+        async fn device_info(&self) -> CallToolResult {
+            self.execute(Request::DeviceInfo)
+        }
+        #[tool(description = "Tap a specified screen coordinate after owner approval.")]
+        async fn tap(&self, Parameters(p): Parameters<Tap>) -> CallToolResult {
+            self.execute(Request::Tap { x: p.x, y: p.y })
+        }
+        #[tool(
+            description = "Swipe between screen coordinates, duration 1–3000 milliseconds, after owner approval."
+        )]
+        async fn swipe(&self, Parameters(p): Parameters<Swipe>) -> CallToolResult {
+            self.execute(Request::Swipe {
+                x1: p.x1,
+                y1: p.y1,
+                x2: p.x2,
+                y2: p.y2,
+                duration_ms: p.duration_ms,
+            })
+        }
+        #[tool(
+            description = "Send a supported Android navigation or media key after owner approval."
+        )]
+        async fn key(&self, Parameters(p): Parameters<KeyInput>) -> CallToolResult {
+            self.execute(Request::Key { key: p.key })
+        }
+        #[tool(
+            description = "Capture the current screen with owner consent; Android secure surfaces remain protected."
+        )]
+        async fn screenshot(&self) -> CallToolResult {
+            self.execute(Request::Screenshot)
+        }
+    }
+    #[tool_handler(router=self.tool_router)]
+    impl ServerHandler for Server {
+        fn get_info(&self) -> ServerInfo {
+            crate::protocol::server_info("remote-control-mcp-android", env!("CARGO_PKG_VERSION"))
+        }
+    }
+
+    pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+        let uid = unsafe { libc::getuid() };
+        let parent = unsafe { libc::getppid() };
+        if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0
+            || unsafe { libc::getppid() } != parent
+            || parent <= 1
+        {
+            return Err("owner app is not supervising native process".into());
+        }
+        if uid < 10000 {
+            return Err("MCP must run under an ordinary Android app UID".into());
+        }
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args.first().is_some_and(|a| a == "--exec-tunnel") {
+            use std::os::unix::process::CommandExt;
+            let binary = args.get(1).ok_or("tunnel binary missing")?;
+            return Err(std::process::Command::new(binary)
+                .args(&args[2..])
+                .exec()
+                .into());
+        }
+        let private = PathBuf::from(
+            std::env::args_os()
+                .nth(1)
+                .ok_or("private directory required")?,
+        );
+        let secret = fs::read_to_string(private.join("helper-secret"))?;
+        let secret = secret.trim().to_owned();
+        if !valid_secret(&secret) {
+            return Err("invalid helper secret".into());
+        }
+        let deadline =
+            remote_control_android::boot_seconds().ok_or("clock unavailable")? + 24 * 60 * 60;
+        let connection = Arc::new(Mutex::new(None));
+        let conn = Arc::clone(&connection);
+        // A private MCP Unix socket is separate from the authenticated local helper transport.
+        // A single helper connection is accepted per owner-enabled session; no re-authentication after use.
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, IPC_PORT))?;
+        thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { continue };
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(3)));
+                let _ = socket.set_write_timeout(Some(Duration::from_secs(3)));
+                if authenticate_helper(&mut socket, &secret).is_ok() {
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(8)));
+                    let _ = socket.set_write_timeout(Some(Duration::from_secs(8)));
+                    *conn.lock().unwrap() = Some(socket);
+                    eprintln!("Android shell helper authenticated");
+                    break;
+                }
+                eprintln!("Unauthenticated helper connection refused");
+            }
+        });
+        let socket_path = private.join("mcp.sock");
+        if socket_path.exists() {
+            fs::remove_file(&socket_path)?;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()?;
+        runtime.block_on(async move {
+            let listener = tokio::net::UnixListener::bind(&socket_path)?;
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
+            use rmcp::transport::streamable_http_server::{
+                StreamableHttpServerConfig, StreamableHttpService,
+                session::local::LocalSessionManager,
+            };
+            let service = StreamableHttpService::<Server, LocalSessionManager>::new(
+                move || Ok(Server::new(Arc::clone(&connection), deadline)),
+                Default::default(),
+                StreamableHttpServerConfig::default().with_sse_keep_alive(None),
+            );
+            let router = axum::Router::new().nest_service("/mcp", service);
+            eprintln!("Android MCP private socket listening");
+            axum::serve(listener, router).await?;
+            Ok::<(), io::Error>(())
+        })?;
+        Ok(())
+    }
+}
+#[cfg(target_os = "android")]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    android::main()
+}
+#[cfg(not(target_os = "android"))]
+fn main() {
+    eprintln!("Android-only binary");
+}

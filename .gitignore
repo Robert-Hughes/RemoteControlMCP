@@ -1,2 +1,9 @@
 /target
 /instructions/LOCAL.md
+/android/.gradle/
+/android/local.properties
+/android/app/build/
+/android/native/target/
+/android/prebuilt/
+/android/.idea/
+/android/build/

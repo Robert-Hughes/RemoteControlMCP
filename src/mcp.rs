@@ -13,6 +13,8 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+#[cfg(test)]
+use crate::protocol::BOOTSTRAP_INSTRUCTIONS;
 use crate::usage_log::UsageLog;
 
 mod file_path;
@@ -26,10 +28,6 @@ mod write_file;
 const GENERAL_INSTRUCTIONS: &str = include_str!("../instructions/GENERAL.md");
 const LOCAL_INSTRUCTIONS_RELATIVE_PATH: &str = "instructions/LOCAL.md";
 const MACHINE_INSTRUCTIONS_HEADING: &str = "# Machine-specific instructions";
-// This intentionally stays short because the ChatGPT MCP connector has been observed silently
-// truncating longer MCP initialisation instruction strings, preventing later machine-specific
-// instructions from reaching the model.
-const BOOTSTRAP_INSTRUCTIONS: &str = "Call the get_instructions tool once to get full instructions on how to use this MCP server; the instructions are stable, so there is no need to call it again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalInstructionsDiagnostic {
@@ -1240,16 +1238,7 @@ impl ServerHandler for McpServer {
     }
 
     fn get_info(&self) -> rmcp::model::ServerInfo {
-        rmcp::model::ServerInfo::new(
-            rmcp::model::ServerCapabilities::builder()
-                .enable_tools()
-                .build(),
-        )
-        .with_server_info(rmcp::model::Implementation::new(
-            "remote-control-mcp",
-            env!("CARGO_PKG_VERSION"),
-        ))
-        .with_instructions(BOOTSTRAP_INSTRUCTIONS.to_string())
+        crate::protocol::server_info("remote-control-mcp", env!("CARGO_PKG_VERSION"))
     }
 }
 

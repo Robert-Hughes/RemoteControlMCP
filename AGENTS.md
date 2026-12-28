@@ -12,6 +12,10 @@ Instructions for future coding agents working in this repository.
 * Diagnostics must go to stderr or the GUI event channel.
 * Avoid unnecessary dependencies and abstractions.
 
+## Android target
+
+The Android build is isolated under android/ to keep desktop dependencies/deployments unchanged. Read docs/ANDROID.md before making changes. Its MCP HTTP transport is an app-private Unix socket, and its typed shell helper connects over mutually authenticated loopback IPC. Never add arbitrary shell operations, expose an unauthenticated Android listener, or store real tunnel secrets in the repository.
+
 ## Formatting
 
 After changing Rust code, run:

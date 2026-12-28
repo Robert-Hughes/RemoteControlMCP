@@ -3,6 +3,7 @@
 mod app;
 mod disk_log;
 mod mcp;
+mod protocol;
 mod runtime_environment;
 mod settings;
 mod tunnel;

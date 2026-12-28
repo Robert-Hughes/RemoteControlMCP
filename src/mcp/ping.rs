@@ -8,6 +8,6 @@ pub(crate) struct PingResult {
 
 impl McpServer {
     pub async fn ping_impl(&self) -> String {
-        "pong".to_string()
+        crate::protocol::PING_RESPONSE.to_string()
     }
 }
