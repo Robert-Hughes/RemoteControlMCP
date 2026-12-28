@@ -450,6 +450,19 @@ fn presentation_for_update(update: RequestUpdate) -> RequestPresentation {
             next_start_line,
             eof,
         ),
+        RequestUpdate::ReceiveFileResponded { size, error } => RequestPresentation {
+            state: if error.is_some() {
+                RequestState::Failed
+            } else {
+                RequestState::Completed
+            },
+            status_text: size.map_or_else(
+                || "Download failed".into(),
+                |n| format!("Received {n} bytes"),
+            ),
+            detail_text: error,
+            pid: None,
+        },
         RequestUpdate::ReadBinaryFileResponded {
             status,
             error,
@@ -619,6 +632,7 @@ fn apply_request_event(requests: &mut Vec<RequestEntry>, event: UiEvent) {
                         | RequestUpdate::GetInstructionsCompleted
                         | RequestUpdate::LaunchProcessResponded { .. }
                         | RequestUpdate::ReadFileResponded { .. }
+                        | RequestUpdate::ReceiveFileResponded { .. }
                         | RequestUpdate::ReadBinaryFileResponded { .. }
                         | RequestUpdate::WriteFileResponded { .. }
                         | RequestUpdate::InsertFileResponded { .. }
@@ -701,6 +715,7 @@ fn request_tool_name(request: &RequestData) -> &'static str {
         RequestData::LaunchProcess { .. } => "launch_process",
         RequestData::ReadFile { .. } => "read_file",
         RequestData::ReadBinaryFile { .. } => "read_binary_file",
+        RequestData::ReceiveFile { .. } => "receive_file",
         RequestData::WriteFile { .. } => "write_file",
         RequestData::InsertFile { position, .. } => match position {
             crate::mcp::InsertFilePosition::Before => "insert_before_line",
@@ -732,6 +747,7 @@ fn request_summary(request: &RequestEntry) -> String {
             start_line,
             end_line,
         } => format!("{path} · requested lines {start_line}–{end_line}"),
+        RequestData::ReceiveFile { destination } => destination.clone(),
         RequestData::ReadBinaryFile { path, max_bytes } => max_bytes.map_or_else(
             || format!("{path} · server limit 100 MB"),
             |max_bytes| format!("{path} · requested maximum {max_bytes} bytes"),

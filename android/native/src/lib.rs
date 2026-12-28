@@ -42,6 +42,11 @@ pub enum Request {
         offset: u64,
         max_bytes: u32,
     },
+    StageUpload {
+        name: String,
+        size: u64,
+        sha256: String,
+    },
     CreateSharedFile {
         path: String,
         data_base64: String,
@@ -113,6 +118,16 @@ impl Request {
                 max_bytes,
                 ..
             } => valid_shared_path(path) && (1..=1_048_576).contains(&max_bytes),
+            Self::StageUpload {
+                ref name,
+                size,
+                ref sha256,
+            } => {
+                valid_stage_name(name)
+                    && size <= 100 * 1024 * 1024
+                    && sha256.len() == 64
+                    && sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            }
             Self::CreateSharedFile {
                 ref path,
                 ref data_base64,
@@ -134,12 +149,22 @@ impl Request {
             Self::ListSharedFiles { .. } => "list_shared_files",
             Self::ReadSharedFile { .. } => "read_shared_file",
             Self::CreateSharedFile { .. } => "create_shared_file",
+            Self::StageUpload { .. } => "stage_upload",
             Self::Shell { .. } => "shell",
             Self::Stop => "stop",
         }
     }
 }
 // These parameter checks are shared by MCP and the shell worker.
+pub const UPLOAD_DIRECTORY: &str = "/data/local/tmp/remote-control-mcp-uploads";
+pub fn valid_stage_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'.' | b'-' | b'_'))
+}
 pub fn valid_package(package: &str) -> bool {
     !package.is_empty()
         && package.len() <= 255

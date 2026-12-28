@@ -2,6 +2,7 @@
 
 mod app;
 mod disk_log;
+mod file_transfer;
 mod mcp;
 mod protocol;
 mod runtime_environment;

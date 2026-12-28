@@ -35,7 +35,7 @@ $session=[regex]::Match($initial,'(?im)^mcp-session-id: ([^\r\n]+)').Groups[1].V
 if(!$session){throw 'No MCP session; open the app and start a local session.'}
 Invoke-Mcp @{jsonrpc='2.0';method='notifications/initialized'} $session | Out-Null
 $tools=(Read-Result (Invoke-Mcp @{jsonrpc='2.0';id=2;method='tools/list'} $session)).result.tools
-$expected=@('create_shared_file','device_info','get_instructions','helper_status','input_text','key','launch_app','list_packages','list_shared_files','ping','read_shared_file','screenshot','shell','swipe','tap')
+$expected=@('create_shared_file','device_info','get_instructions','helper_status','input_text','key','launch_app','list_packages','list_shared_files','ping','read_shared_file','receive_file','screenshot','shell','swipe','tap')
 if(Compare-Object ($tools.name|Sort-Object) $expected){throw 'Unexpected exposed tool list'}
 Write-Output 'PASS: exact MCP tool allowlist'
 function Invoke-Tool($name,$arguments) {
@@ -62,6 +62,9 @@ if(!$invalidText.isError){throw 'Reserved text accepted'}
 $invalidPath=Invoke-Tool 'read_shared_file' @{path='/sdcard/Android/data/example';offset=0;max_bytes=10}
 if(!$invalidPath.isError){throw 'Private storage path accepted'}
 Write-Output 'PASS: invalid package, reserved text and private storage path rejected'
+$invalidFile=Invoke-Tool 'receive_file' @{file=@{download_url='https://localhost/not-a-file';file_id='synthetic'};destination='rcmcp-test-invalid-url.bin'}
+if(!$invalidFile.isError){throw 'Disallowed file download host accepted'}
+Write-Output 'PASS: disallowed file download host rejected without network request'
 if($ExpectHelper){
     $packages=Invoke-Tool 'list_packages' @{include_system=$false}
     if($packages.isError -or $packages.content[0].text -notmatch 'org.remotecontrolmcp.android'){throw 'Package list failed'}

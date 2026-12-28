@@ -479,6 +479,9 @@ pub enum RequestData {
         start_line: u64,
         end_line: u64,
     },
+    ReceiveFile {
+        destination: String,
+    },
     ReadBinaryFile {
         path: String,
         max_bytes: Option<u64>,
@@ -527,6 +530,10 @@ pub enum RequestUpdate {
         next_start_line: Option<u64>,
         eof: Option<bool>,
         text: String,
+    },
+    ReceiveFileResponded {
+        size: Option<u64>,
+        error: Option<String>,
     },
     ReadBinaryFileResponded {
         status: ReadBinaryFileStatus,
@@ -1134,6 +1141,36 @@ impl McpServer {
         self.read_file_impl(params).await
     }
 
+    #[tool(
+        description = "Download a ChatGPT-provided file to a new local regular file, with a 100 MiB byte limit and SHA-256 receipt. Existing files are not overwritten.",
+        meta = crate::file_transfer::file_params_metadata(),
+        annotations(read_only_hint=false, destructive_hint=false, idempotent_hint=false, open_world_hint=true)
+    )]
+    async fn receive_file(
+        &self,
+        params: rmcp::handler::server::wrapper::Parameters<crate::file_transfer::ReceiveFileInput>,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let params = params.0;
+        let id = self.start_request(RequestData::ReceiveFile {
+            destination: params.destination.clone(),
+        });
+        self.run_request_with_timeout(id,"receive_file",RequestTimeoutOutcome::Cancelled,async {
+            let result=async {
+                let path=file_path::validate_file_path(&params.destination)?;
+                let mut pending=crate::file_transfer::PendingFile::create(&path)?;
+                let receipt=crate::file_transfer::receive(&params.file,&mut pending).await?;
+                pending.commit();
+                Ok::<_,String>((path,receipt))
+            }.await;
+            match result {
+                Ok((path,receipt))=>self.finish_structured_request(id,format!("Received {} bytes; SHA-256 {}",receipt.size,receipt.sha256),
+                    &serde_json::json!({"path":path,"size":receipt.size,"sha256":receipt.sha256}),false,
+                    RequestUpdate::ReceiveFileResponded{size:Some(receipt.size),error:None}),
+                Err(error)=>self.finish_structured_request(id,error.clone(),&serde_json::json!({"error":error}),true,
+                    RequestUpdate::ReceiveFileResponded{size:None,error:Some(error)}),
+            }
+        }).await
+    }
     #[tool(
         description = "Read a bounded binary file. Images are returned as native MCP image content; other files are returned as native embedded binary resources. The server hard limit is 100 MB.",
         input_schema = input_schema_for::<ReadBinaryFileRequest>("read_binary_file"),

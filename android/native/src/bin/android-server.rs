@@ -1,4 +1,7 @@
 #[cfg(target_os = "android")]
+#[path = "../../../../src/file_transfer.rs"]
+mod file_transfer;
+#[cfg(target_os = "android")]
 #[path = "../../../../src/protocol.rs"]
 mod protocol;
 #[cfg(target_os = "android")]
@@ -147,6 +150,76 @@ mod android {
             }
         }
 
+        #[tool(
+            description="Download a ChatGPT-provided file into a new shell-accessible staging file. Supply a filename (letters/digits/dot/underscore/hyphen) under /data/local/tmp/remote-control-mcp-uploads; 100 MiB limit, SHA-256 verified, no overwrite.",
+            meta=crate::file_transfer::file_params_metadata(),
+            annotations(read_only_hint=false,destructive_hint=false,idempotent_hint=false,open_world_hint=true)
+        )]
+        async fn receive_file(
+            &self,
+            Parameters(p): Parameters<crate::file_transfer::ReceiveFileInput>,
+        ) -> CallToolResult {
+            let result = async {
+                if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
+                    return Err("Owner session expired.".into());
+                }
+                if self.connection.lock().unwrap().is_none() {
+                    return Err("Shell helper not attached.".into());
+                }
+                let name = p
+                    .destination
+                    .strip_prefix(&format!("{UPLOAD_DIRECTORY}/"))
+                    .unwrap_or(&p.destination);
+                if !valid_stage_name(name) {
+                    return Err("Invalid staging filename.".into());
+                }
+                let unique = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| "Clock unavailable.")?
+                    .as_nanos();
+                let path = self
+                    .device_info_path
+                    .parent()
+                    .ok_or("Private session directory unavailable.")?
+                    .join(format!(".receive-{unique}"));
+                let mut pending = crate::file_transfer::PendingFile::create(&path)?;
+                let receipt = crate::file_transfer::receive(&p.file, &mut pending).await?;
+                if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
+                    return Err("Owner session expired.".into());
+                }
+                let mut input =
+                    fs::File::open(pending.path()).map_err(|_| "Cannot open downloaded file.")?;
+                let request = Request::StageUpload {
+                    name: name.to_owned(),
+                    size: receipt.size,
+                    sha256: receipt.sha256,
+                };
+                let mut guard = self.connection.lock().unwrap();
+                let socket = guard.as_mut().ok_or("Shell helper disconnected.")?;
+                let transfer = (|| -> io::Result<Response> {
+                    write_frame(socket, &request)?;
+                    let copied =
+                        io::copy(&mut std::io::Read::take(&mut input, receipt.size), socket)?;
+                    if copied != receipt.size {
+                        return Err(io::Error::other("Wrong byte count"));
+                    }
+                    read_frame::<Response>(socket)
+                })();
+                match transfer {
+                    Ok(r) if r.ok => Ok(r.text),
+                    Ok(r) => Err(r.text),
+                    Err(_) => {
+                        *guard = None;
+                        Err("Shell helper transfer failed.".into())
+                    }
+                }
+            }
+            .await;
+            match result {
+                Ok(v) => CallToolResult::success(vec![ContentBlock::text(v)]),
+                Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]),
+            }
+        }
         #[tool(
             description = "List installed Android package names. Defaults to third-party packages; include_system=true includes system packages.",
             annotations(
@@ -399,6 +472,7 @@ mod android {
                 "list_shared_files" => "list_shared_files",
                 "read_shared_file" => "read_shared_file",
                 "create_shared_file" => "create_shared_file",
+                "receive_file" => "receive_file",
                 _ => "unknown",
             };
             eprintln!("android request: {name}");

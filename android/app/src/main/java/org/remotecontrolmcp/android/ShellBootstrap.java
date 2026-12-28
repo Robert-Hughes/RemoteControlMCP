@@ -116,7 +116,7 @@ public final class ShellBootstrap {
         volatile java.lang.Process child;
         volatile DataOutputStream input;
         volatile DataInputStream output;
-        volatile ParcelFileDescriptor pendingPipe;
+        volatile ParcelFileDescriptor pendingPipe, pendingInput;
 
         Broker(int appUid,File binary) { this.appUid=appUid;this.binary=binary; }
 
@@ -128,16 +128,25 @@ public final class ShellBootstrap {
             if (code==STOP) { reply.writeNoException(); close(); return true; }
             if (code!=EXECUTE) return super.onTransact(code,data,reply,flags);
             byte[] request=data.createByteArray();
+            ParcelFileDescriptor upload=data.readTypedObject(ParcelFileDescriptor.CREATOR);
             if (request==null || request.length==0 || request.length>MAX_REQUEST)
                 throw new IllegalArgumentException("Invalid request size");
+            long size;
+            try{
+                org.json.JSONObject command=new org.json.JSONObject(new String(request,java.nio.charset.StandardCharsets.UTF_8));
+                size="stage_upload".equals(command.optString("operation"))?command.optLong("size",-1):-1;
+                if ((upload!=null)!=(size>=0)||size>100L*1024*1024)
+                    throw new IllegalArgumentException("Invalid input pipe");
+            }catch(org.json.JSONException e){throw new IllegalArgumentException("Invalid request");}
             synchronized(this) {
                 if (pendingPipe!=null) throw new IllegalStateException("Another shell request is running");
                 try {
                     ParcelFileDescriptor[] pipe=ParcelFileDescriptor.createPipe();
                     pendingPipe=pipe[1];
+                    pendingInput=upload;
                     reply.writeNoException();
                     reply.writeTypedObject(pipe[0],Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
-                    worker.execute(()->execute(request,pipe[1]));
+                    worker.execute(()->execute(request,pipe[1],upload,size));
                     return true;
                 } catch(IOException e) {
                     throw new IllegalStateException("Could not create response pipe");
@@ -145,7 +154,7 @@ public final class ShellBootstrap {
             }
         }
 
-        private void execute(byte[] request,ParcelFileDescriptor pipe) {
+        private void execute(byte[] request,ParcelFileDescriptor pipe,ParcelFileDescriptor upload,long uploadSize) {
             try (DataOutputStream response=new DataOutputStream(new ParcelFileDescriptor.AutoCloseOutputStream(pipe))) {
                 if (closed.get()) return;
                 if (child==null) {
@@ -157,6 +166,18 @@ public final class ShellBootstrap {
                     if(closed.get()) { p.getOutputStream().close();return; }
                 }
                 input.writeInt(request.length);input.write(request);input.flush();
+                if(upload!=null){
+                    try(InputStream source=new ParcelFileDescriptor.AutoCloseInputStream(upload)){
+                        byte[] chunk=new byte[65536];
+                        long remaining=uploadSize;
+                        while(remaining>0){
+                            int count=source.read(chunk,0,(int)Math.min(chunk.length,remaining));
+                            if(count<0)throw new EOFException();
+                            input.write(chunk,0,count);remaining-=count;
+                        }
+                        input.flush();
+                    } finally{pendingInput=null;}
+                }
                 int length=output.readInt();
                 if(length<1||length>MAX_RESPONSE)throw new IOException("Invalid native response");
                 response.writeInt(length);
@@ -182,6 +203,7 @@ public final class ShellBootstrap {
             // Close raw stdin first to signal shell worker EOF/cancel its process group.
             java.lang.Process process=child;
             if(process!=null) try { process.getOutputStream().close(); } catch(IOException ignored) {}
+            ParcelFileDescriptor source=pendingInput;if(source!=null)try{source.close();}catch(IOException ignored){}
             ParcelFileDescriptor pipe=pendingPipe;
             if(pipe!=null)try{pipe.close();}catch(IOException ignored){}
             worker.shutdownNow();

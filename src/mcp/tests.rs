@@ -1996,7 +1996,7 @@ fn ping_works_over_mcp_duplex_transport() {
         assert_eq!(transmitted_instructions, BOOTSTRAP_INSTRUCTIONS);
         // 1. Tool discovery through tools/list
         let tools = client.list_all_tools().await.expect("Failed to list tools");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let tool = tools
             .iter()
             .find(|t| t.name == "ping")
@@ -3848,7 +3848,7 @@ fn launch_process_integration_test_over_duplex() {
 
         // 1. Tool discovery integration test
         let tools = client.list_all_tools().await.expect("Failed to list tools");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
 
         let launch_tool = tools
             .iter()
@@ -4480,7 +4480,7 @@ fn write_file_integration_test_over_duplex() {
         use rmcp::ServiceExt;
         let mut client = ().serve(client_transport).await.expect("serve client");
         let tools = client.list_all_tools().await.expect("list tools");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let tool = tools
             .iter()
             .find(|tool| tool.name == "write_file")
@@ -4719,7 +4719,7 @@ fn read_binary_file_integration_returns_native_content_over_duplex() {
         use rmcp::ServiceExt;
         let mut client = ().serve(client_transport).await.expect("serve client");
         let tools = client.list_all_tools().await.expect("list tools");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let tool = tools
             .iter()
             .find(|tool| tool.name == "read_binary_file")
@@ -5007,7 +5007,7 @@ fn read_file_integration_test_over_duplex() {
         use rmcp::ServiceExt;
         let mut client = ().serve(client_transport).await.expect("serve client");
         let tools = client.list_all_tools().await.expect("list tools");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let tool = tools
             .iter()
             .find(|tool| tool.name == "read_file")

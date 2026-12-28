@@ -60,7 +60,7 @@ public final class BootstrapProvider extends ContentProvider {
         volatile IBinder helper;
         volatile boolean used;
         volatile LocalSocket nativeSocket;
-        volatile ParcelFileDescriptor responsePipe;
+        volatile ParcelFileDescriptor responsePipe, requestPipe;
         Session(File directory){this.directory=directory;}
 
         void relay() {
@@ -74,17 +74,39 @@ public final class BootstrapProvider extends ContentProvider {
                     int n=in.readInt();
                     if(n<1||n>ShellBootstrap.MAX_REQUEST)throw new IOException("Invalid request size");
                     byte[] bytes=new byte[n];in.readFully(bytes);
+                    org.json.JSONObject command=new org.json.JSONObject(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));
+                    long uploadSize="stage_upload".equals(command.optString("operation")) ? command.optLong("size",-1) : -1;
+                    if("stage_upload".equals(command.optString("operation")) && (uploadSize<0||uploadSize>100L*1024*1024))
+                        throw new IOException("Invalid upload size");
+                    ParcelFileDescriptor[] upload=uploadSize>=0 ? ParcelFileDescriptor.createPipe() : null;
+                    if(upload!=null)requestPipe=upload[1];
                     Parcel request=Parcel.obtain(),reply=Parcel.obtain();
                     ParcelFileDescriptor pipe;
                     try {
                         request.writeInterfaceToken(ShellBootstrap.DESCRIPTOR);
                         request.writeByteArray(bytes);
+                        request.writeTypedObject(upload==null?null:upload[0],0);
                         if(!helper.transact(ShellBootstrap.EXECUTE,request,reply,0))throw new IOException("Binder rejected request");
                         reply.readException();
                         pipe=reply.readTypedObject(ParcelFileDescriptor.CREATOR);
                         if(pipe==null)throw new IOException("Missing Binder response");
-                    } finally {request.recycle();reply.recycle();}
+                    } finally {
+                        request.recycle();reply.recycle();
+                        if(upload!=null)upload[0].close();
+                    }
                     responsePipe=pipe;
+                    if(upload!=null){
+                        try(OutputStream target=new ParcelFileDescriptor.AutoCloseOutputStream(upload[1])){
+                            byte[] chunk=new byte[65536];
+                            long remaining=uploadSize;
+                            while(remaining>0){
+                                int count=in.read(chunk,0,(int)Math.min(chunk.length,remaining));
+                                if(count<0)throw new EOFException();
+                                target.write(chunk,0,count);remaining-=count;
+                            }
+                            target.flush();
+                        } finally{requestPipe=null;}
+                    }
                     try(DataInputStream response=new DataInputStream(new ParcelFileDescriptor.AutoCloseInputStream(pipe))) {
                         int length=response.readInt();
                         if(length<1||length>ShellBootstrap.MAX_RESPONSE)throw new IOException("Invalid response size");
@@ -109,6 +131,7 @@ public final class BootstrapProvider extends ContentProvider {
             } }
             LocalSocket socket=nativeSocket;if(socket!=null)try{socket.close();}catch(IOException ignored){}
             ParcelFileDescriptor pipe=responsePipe;if(pipe!=null)try{pipe.close();}catch(IOException ignored){}
+            ParcelFileDescriptor input=requestPipe;if(input!=null)try{input.close();}catch(IOException ignored){}
             IBinder callback=helper;
             if(callback!=null)new Thread(()->{
                 Parcel request=Parcel.obtain(),reply=Parcel.obtain();

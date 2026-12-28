@@ -292,6 +292,68 @@ fn launch_app(package: &str) -> io::Result<String> {
         .map(|v| String::from_utf8_lossy(&v).trim().to_owned())
 }
 #[cfg(target_os = "android")]
+fn stage_upload(
+    reader: &mut impl Read,
+    name: &str,
+    size: u64,
+    expected_hash: &str,
+) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::Write,
+        os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        path::Path,
+    };
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let dir = Path::new(UPLOAD_DIRECTORY);
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.uid() != SHELL_UID || metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::other("Unsafe staging directory"));
+    }
+    let destination = dir.join(name);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let temp = Temp(dir.join(format!(".incoming-{}-{unique}", std::process::id())));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&temp.0)?;
+    let mut remaining = size;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    while remaining > 0 {
+        let n = (remaining as usize).min(buffer.len());
+        reader.read_exact(&mut buffer[..n])?;
+        file.write_all(&buffer[..n])?;
+        hash.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    file.flush()?;
+    let actual = format!("{:x}", hash.finalize());
+    if actual != expected_hash {
+        return Err(io::Error::other("Transfer SHA-256 mismatch"));
+    }
+    drop(file);
+    // Exclusive final placement: hard_link fails if the destination exists.
+    // Incoming temporary filename remains private and is deleted by its guard.
+    std::fs::hard_link(&temp.0, &destination)?;
+    Ok(serde_json::json!({"path":destination,"size":size,"sha256":actual}).to_string())
+}
+#[cfg(target_os = "android")]
 fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> Response {
     if !request.validate() {
         return Response::error("out-of-range input");
@@ -358,6 +420,7 @@ fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> 
             }
             run_shell(&command, timeout_ms, peer_fd)
         }
+        Request::StageUpload { .. } => return Response::error("Expected staged transfer stream"),
         Request::Stop => return Response::ok("stopping"),
     };
     match result {
@@ -425,7 +488,26 @@ fn main() -> io::Result<()> {
                 break;
             }
             let stopping = matches!(request, Request::Stop);
-            let reply = execute(request, true, libc::STDIN_FILENO);
+            let reply = if let Request::StageUpload {
+                ref name,
+                size,
+                ref sha256,
+            } = request
+            {
+                if !request.validate() {
+                    return Err(io::Error::other("Invalid staged transfer"));
+                }
+                match stage_upload(&mut input, name, size, sha256) {
+                    Ok(v) => Response::ok(v),
+                    Err(e) => {
+                        write_frame(&mut output, &Response::error(e.to_string()))?;
+                        std::io::Write::flush(&mut output)?;
+                        return Err(io::Error::other("Staged transfer failed"));
+                    }
+                }
+            } else {
+                execute(request, true, libc::STDIN_FILENO)
+            };
             write_frame(&mut output, &reply)?;
             std::io::Write::flush(&mut output)?;
             if stopping {

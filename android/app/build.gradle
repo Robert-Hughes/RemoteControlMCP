@@ -15,8 +15,8 @@ android {
   applicationId 'org.remotecontrolmcp.android'
   minSdk 28
   targetSdk 35
-  versionCode 12
-  versionName '0.1.11'
+  versionCode 13
+  versionName '0.1.12'
   ndk { abiFilters 'arm64-v8a' }
  }
  packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/libandroid_server.so','**/libandroid_helper.so','**/libtunnel_client.so'] } }
@@ -28,14 +28,14 @@ android {
 
 tasks.register('buildRustAndroid') {
  inputs.files(fileTree(nativeRoot){ exclude 'target/**' })
- inputs.file(rootProject.file('../src/protocol.rs'))
+ inputs.file(rootProject.file('../src/protocol.rs')); inputs.file(rootProject.file('../src/file_transfer.rs'))
  inputs.files(fileTree(rootProject.file('prebuilt')))
 
  outputs.dir(generatedLibs)
  doLast {
   def linker = new File(android.sdkDirectory,'ndk/'+ndkVersionPinned+'/toolchains/llvm/prebuilt/'+ndkHost+'/bin/aarch64-linux-android28-clang'+(windows?'.cmd':''))
   if (!linker.isFile()) throw new GradleException('Missing documented Android NDK '+ndkVersionPinned)
-  exec { workingDir nativeRoot; environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER',linker.absolutePath; commandLine 'cargo','build','--locked','--offline','--release','--target','aarch64-linux-android' }
+  exec { workingDir nativeRoot; environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER',linker.absolutePath; environment 'CC_aarch64_linux_android',linker.absolutePath; environment 'AR_aarch64_linux_android',new File(linker.parentFile, windows?'llvm-ar.exe':'llvm-ar').absolutePath; commandLine 'cargo','build','--locked','--offline','--release','--target','aarch64-linux-android' }
   copy { from new File(rustDir,'aarch64-linux-android/release/android-server'); into new File(generatedLibs.get().asFile,'arm64-v8a'); rename { 'libandroid_server.so' } }
   copy { from new File(rustDir,'aarch64-linux-android/release/android-helper'); into new File(generatedLibs.get().asFile,'arm64-v8a'); rename { 'libandroid_helper.so' } }
   def tunnel=rootProject.file('prebuilt/arm64-v8a/libtunnel_client.so')
