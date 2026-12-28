@@ -1,6 +1,6 @@
 # Remote Control MCP
 
-A lightweight cross-platform desktop GUI application that hosts a Model Context Protocol (MCP) server over loopback Streamable HTTP. A separate Android target shares the Rust MCP protocol while keeping shell-level operations in an explicitly enabled, authenticated helper; see [Android architecture and setup](docs/ANDROID.md).
+A lightweight cross-platform desktop GUI application that hosts a Model Context Protocol (MCP) server over loopback Streamable HTTP. A separate Android target shares the Rust protocol, process contract, file editing/inspection, file transfer and native binary logic while keeping shell-level operations in an explicitly enabled, authenticated Binder helper; see [Android architecture and setup](docs/ANDROID.md).
 
 ## Architecture
 
@@ -79,7 +79,7 @@ The generic watchdog is a response deadline, not a universal cancellation mechan
 
 ## Exposed Tools
 
-The application exposes eight tools: `get_instructions`, `ping`, `launch_process`, `read_file`, `read_binary_file`, `insert_before_line`, `insert_after_line`, and `write_file`.
+The desktop application exposes eleven tools: get_instructions, ping, launch_process, read_file, read_binary_file, insert_before_line, insert_after_line, write_file, receive_file, list_directory and file_info.
 
 > [!WARNING]
 > The `launch_process` tool provides unrestricted local process execution under the user account running the MCP server. There is no security allowlist.
@@ -107,8 +107,7 @@ Launch a local process on the host machine. There is no implicit shell execution
 * **`arguments`** (optional):
   * Omit this field to launch the executable with no arguments.
   * The generated schema intentionally has no default, so clients should omit the property for no arguments and MCP Inspector initially displays it as blank.
-  * **Windows:** A single raw command-line string when present (e.g., `"/c echo hello"`). An empty string is equivalent to no arguments.
-  * **Non-Windows:** An array of discrete argument strings when present (e.g., `["--version"]`). An empty array is equivalent to no arguments.
+  * All platforms accept an array of discrete argument strings; empty array or omitted arguments means none.
   * A shell is used only when the caller explicitly selects a shell executable, such as `cmd.exe`; the server never adds an implicit shell.
 * **`working_directory`** (string, optional): The directory where the process is launched. Defaults to `std::env::temp_dir()`.
 * **`environment`** (object, required):
@@ -128,7 +127,7 @@ Launch a local process on the host machine. There is no implicit shell execution
   std::env::temp_dir()/RemoteControlMCP
   ```
   These files are named using the host PID, timestamp, and a counter (e.g., `launch-process-1234-1672531199-0.stdout.log`). These files are not deleted automatically.
-* **Tail Capture:** The tool returns the final 1,024 bytes of `stdout` and `stderr` lossily decoded as UTF-8. If the output is truncated, it is prefixed with a `[... beginning truncated ...]\n` marker.
+* **Tail Capture:** The tool returns the final 16 KiB by default (configurable via max_output_bytes) of `stdout` and `stderr` lossily decoded as UTF-8. If the output is truncated, it is prefixed with a `[... beginning truncated ...]\n` marker.
 
 #### Subprocess Cleanup and Termination
 
@@ -268,6 +267,14 @@ Successful mutation results include at most 11 post-edit lines: the first affect
 Valid requests return ordinary non-error MCP tool results even for structured filesystem failures. Invalid paths, ranges, or oversized replacement text return MCP invalid-parameter errors.
 
 ---
+
+### 6. File inspection and direct transfer
+
+- list_directory: literal path and limit (1–500); immediate entries with name, type, size, modification time and truncation status.
+- file_info: literal path; type, size and modification time without following a final symbolic link.
+- read_binary_file: complete regular file up to 100,000,000 bytes, optional tighter max_bytes; recognized images native MCP image blocks, others embedded binary resources.
+- receive_file: connector fileParams input and new destination path, max 100 MiB with HTTPS validation and SHA-256 receipt; refuses overwrite.
+- Android has 26 tools; see [Android architecture and setup](docs/ANDROID.md) for its scope, bounds, Binder helper, process tools and bootstrapping.
 
 ## Building
 

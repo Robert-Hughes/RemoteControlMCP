@@ -2,6 +2,8 @@
 
 This guide documents the complete developer setup used to connect this local Streamable HTTP Model Context Protocol (MCP) server to ChatGPT through an OpenAI Secure MCP Tunnel. It covers **Windows (PowerShell)**, **macOS (bash/zsh)**, and **Linux (bash/zsh)**, and targets the **release executable**. The examples use `remote-control-mcp` for the application binary; on Windows the built executable is `remote-control-mcp.exe`.
 
+The existing installations use distinct registrations and connector display names **Remote Control MCP - Manta** and **Remote Control MCP - Razr**. This guide is the desktop procedure; [Android setup](ANDROID.md) uses an app-private Unix endpoint, dedicated credential and Binder shell helper. Do not recreate an existing tunnel or reuse its key on another device. Refresh the relevant existing app tool discovery after adding tools; an already-open conversation may retain old schemas.
+
 ## 1. Overview and Scope
 
 This setup allows a ChatGPT client to securely invoke the local `remote-control-mcp` application using an outbound-only polling connection. 
@@ -550,7 +552,7 @@ Ensure `tunnel-client run` is still active, then:
    * **Description:** `Connects ChatGPT to the local Remote Control MCP development server. Use the ping tool to verify the connection.`
 4. Under **Connection**, select **Tunnel**.
 5. Choose your tunnel (`Remote Control MCP - Development`) from the dropdown or paste the `tunnel_id`.
-6. Select **no authentication** (or the equivalent non-authenticated setup) since this proof-of-concept MCP server does not implement OAuth.
+6. Select **no authentication** (or the equivalent non-authenticated setup) because the MCP server does not implement an additional OAuth layer; the separately registered Secure MCP Tunnel still uses its restricted runtime credential.
 7. Click **Create app**.
 8. Verify that ChatGPT detects the exposed tool:
    * `ping`
