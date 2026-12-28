@@ -2,9 +2,9 @@
 
 ## Current status (28 December 2026)
 
-Android v0.1.14 (versionCode 15, arm64, API 28 minimum) is installed and verified on the Motorola Razr Fold running Android 17. The separate ChatGPT developer apps/tunnels are **Remote Control MCP - Razr** (26 tools) and **Remote Control MCP - Manta** (11 tools). Each has its own registration and restricted Tunnels Read + Use runtime credential. The Manta desktop app remains independent; see [desktop setup](DEVELOPER_SETUP.md).
+Android v0.1.15 (versionCode 16, arm64, API 28 minimum) is installed and verified on the Motorola Razr Fold running Android 17. The separate ChatGPT developer apps/tunnels are **Remote Control MCP - Razr** (26 tools) and **Remote Control MCP - Manta** (11 tools). Each has its own registration and restricted Tunnels Read + Use runtime credential. The Manta desktop app remains independent; see [desktop setup](DEVELOPER_SETUP.md).
 
-The owner chose the SDK debug-signed development APK for now. A non-debuggable, independently signed release builds but has not been physically installed. Older Android versions are not yet validated.
+The owner chose the SDK debug-signed development APK for now. A non-debuggable, independently signed release builds but has not been physically installed. Older Android versions are not yet validated. Initialization now embeds the approved Android device badge (distinct from the desktop badge) as standard serverInfo.icons metadata; the native app icon is unchanged. Actual local MCP initialize responses on both platforms were verified byte-for-byte against the respective 256x256 PNG, with identifiers and tool counts unchanged. Client icon rendering is independently controlled by the client.
 
 ## Architecture and security
 
@@ -58,7 +58,7 @@ For release, build assembleRelease and run android/scripts/Sign-AndroidRelease.p
 
 3. Await **Connected** (authenticated helper and tunnel readiness). Local MCP can respond while Connecting to tunnel because health is sampled every five seconds. A successful external call may precede the next display update.
 4. Stop in app or notification. Reboot, app update, explicit Stop or unrecoverable helper disconnection requires fresh Start and ADB bootstrap. Do not reuse an old helper across sessions. Normal Wi-Fi/mobile-data changes and lock do not require new helper if session survives.
-5. Debug-only local regression: android/scripts/Test-AndroidMcp.ps1 -ExpectHelper -ExpectShell -ExpectParity -ExpectLineFiles. Optional -ExpectMaxLineFiles and -ExpectSymlinkCheck test large edits and symlink rejection; -SkipParityProcessTests skips repeated job fixtures. This run-as test is not needed for production startup.
+5. Debug-only local regression: android/scripts/Test-AndroidMcp.ps1 -ExpectHelper -ExpectShell -ExpectParity -ExpectLineFiles. Optional -ExpectIcon verifies the exact embedded device badge. -ExpectMaxLineFiles and -ExpectSymlinkCheck test large edits and symlink rejection; -SkipParityProcessTests skips repeated job fixtures. This run-as test is not needed for production startup.
 
 ## Dedicated tunnel and key
 

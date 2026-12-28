@@ -1,4 +1,4 @@
-param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell,[switch]$ExpectParity,[switch]$ExpectLineFiles,[switch]$ExpectMaxLineFiles,[switch]$SkipParityProcessTests,[switch]$ExpectSymlinkCheck)
+param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell,[switch]$ExpectParity,[switch]$ExpectLineFiles,[switch]$ExpectMaxLineFiles,[switch]$SkipParityProcessTests,[switch]$ExpectSymlinkCheck,[switch]$ExpectIcon)
 $ErrorActionPreference='Stop'
 $adb=(Get-Command adb).Source
 $adbArgs=@(); if($Serial){$adbArgs=@('-s',$Serial)}
@@ -31,6 +31,15 @@ function Read-Result($http) {
     ($line -replace '^data: ','') | ConvertFrom-Json
 }
 $initial=Invoke-Mcp @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-03-26';capabilities=@{};clientInfo=@{name='android-local-smoke';version='1'}}} ''
+if($ExpectIcon) {
+    $metadata=(Read-Result $initial).result.serverInfo
+    if($metadata.name -ne 'remote-control-mcp-android' -or $metadata.icons.Count -ne 1){throw 'Unexpected server identity/icon count'}
+    $icon=$metadata.icons[0]
+    if($icon.mimeType -ne 'image/png' -or $icon.sizes[0] -ne '256x256' -or !$icon.src.StartsWith('data:image/png;base64,')){throw 'Invalid icon metadata'}
+    $expectedIcon=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'assets/mcp-android-icon.png'
+    if($icon.src -ne ('data:image/png;base64,'+[Convert]::ToBase64String([IO.File]::ReadAllBytes($expectedIcon)))){throw 'Android initialize icon differs from approved PNG'}
+    Write-Output 'PASS: actual initialize embeds exact approved Android device badge'
+}
 $session=[regex]::Match($initial,'(?im)^mcp-session-id: ([^\r\n]+)').Groups[1].Value.Trim()
 if(!$session){throw 'No MCP session; open the app and start a local session.'}
 Invoke-Mcp @{jsonrpc='2.0';method='notifications/initialized'} $session | Out-Null

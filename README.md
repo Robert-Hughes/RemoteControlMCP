@@ -22,6 +22,10 @@ Rust MCP worker thread
 egui main thread
 ```
 
+## MCP client icon metadata
+
+The desktop and Android MCP servers embed distinct 256x256 device badge PNGs from assets in the standard serverInfo.icons field of initialize (image/png data URI). No icon URL hosting or extra network request is needed. Client UI may instead choose its own configured connector icon. Native application branding and server identifiers remain unchanged.
+
 ## MCP instructions
 
 The server sends a short bootstrap instruction in its initialisation response directing MCP clients to call `get_instructions` for the full operating guidance.

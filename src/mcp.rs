@@ -1125,7 +1125,11 @@ impl ServerHandler for McpServer {
     }
 
     fn get_info(&self) -> rmcp::model::ServerInfo {
-        crate::protocol::server_info("remote-control-mcp", env!("CARGO_PKG_VERSION"))
+        crate::protocol::server_info(
+            "remote-control-mcp",
+            env!("CARGO_PKG_VERSION"),
+            crate::protocol::DeviceIcon::Desktop,
+        )
     }
 }
 

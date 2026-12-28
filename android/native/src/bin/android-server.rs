@@ -731,7 +731,11 @@ mod android {
             result
         }
         fn get_info(&self) -> ServerInfo {
-            crate::protocol::server_info("remote-control-mcp-android", env!("CARGO_PKG_VERSION"))
+            crate::protocol::server_info(
+                "remote-control-mcp-android",
+                env!("CARGO_PKG_VERSION"),
+                crate::protocol::DeviceIcon::Android,
+            )
         }
     }
 
