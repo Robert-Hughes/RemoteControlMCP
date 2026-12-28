@@ -1,0 +1,10 @@
+<resources>
+    <style name="RemoteControlTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#075DB5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#F2F5F9</item>
+        <item name="android:navigationBarColor">#F2F5F9</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">#F2F5F9</item>
+    </style>
+</resources>

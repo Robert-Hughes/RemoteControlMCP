@@ -12,7 +12,7 @@ import java.io.*;
 public final class MainActivity extends Activity {
     private static final int PICK_KEY = 100;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView status, secret, keyStatus;
+    private TextView status, tunnelConnection, sessionStatus, secret, keyStatus;
     private CheckBox tunnel;
     private Button start, stop, importKey, enterKey, forgetKey;
     private EditText tunnelId;
@@ -23,9 +23,10 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         debugBuild = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int)(24 * getResources().getDisplayMetrics().density);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(0xfff2f5f9);
+        LinearLayout layout = column();
+        int pad = dp(16);
         layout.setPadding(pad, pad, pad, pad);
         layout.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -34,65 +35,78 @@ public final class MainActivity extends Activity {
             }
             return insets;
         });
-        TextView heading = new TextView(this);
-        heading.setText("Remote Control MCP");
-        heading.setTextSize(26);
-        layout.addView(heading);
-        TextView info = new TextView(this);
-        info.setText("Disabled by default. An enabled session can capture the screen and operate navigation controls through a separately started ADB shell helper. Sessions expire after 24 hours. Never share the one-time setup code. Stop removes access.");
-        info.setTextSize(16);
-        layout.addView(info);
-        if (debugBuild) {
-            TextView warning = new TextView(this);
-            warning.setText("Development build: an authorised ADB host can extract the local tunnel key. Use only a separate, revocable Android-specific credential, never the desktop tunnel key. A non-debuggable release remains available for later.");
-            warning.setTextSize(14);
-            warning.setTextColor(0xff9c3d10);
-            layout.addView(warning);
-        }
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.remote_control_icon);
+        icon.setContentDescription(null);
+        header.addView(icon,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout title = column();
+        title.setPadding(dp(12),0,0,0);
+        title.addView(label("Remote Control MCP",23,0xff242933,true));
+        title.addView(label("ANDROID",12,0xff536175,true));
+        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        layout.addView(header);
+        LinearLayout overview = card(layout,"Session status");
+        sessionStatus = label("Disabled",20,0xff536175,true);
+        overview.addView(sessionStatus);
+        status = label("",15,0xff242933,false);
+        status.setPadding(0,dp(8),0,dp(6));
+        overview.addView(status);
+        tunnelConnection = label("",15,0xff242933,false);
+        overview.addView(tunnelConnection);
+        overview.addView(label("Local app · separate ADB shell helper · no root",12,0xff536175,false));
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(0,dp(8),0,0);
+        start = action("Start session");
+        stop = action("Stop session");
+        actions.addView(start,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(stop,new LinearLayout.LayoutParams(0,-2,1));
+        overview.addView(actions);
+        secret = label("",14,0xff242933,false);
+        secret.setTextIsSelectable(true);
+        overview.addView(secret);
+
+        LinearLayout connection = card(layout,"OpenAI tunnel");
+        connection.addView(label("Use a separate Android tunnel and revocable key.",14,0xff536175,false));
         tunnel = new CheckBox(this);
-        tunnel.setText("Enable separately provisioned OpenAI tunnel");
+        tunnel.setText("Enable remote connection");
+        tunnel.setTextColor(0xff242933);
         tunnel.setChecked(false);
-        tunnel.setEnabled(true);
-        layout.addView(tunnel);
+        connection.addView(tunnel);
         tunnelId = new EditText(this);
         tunnelId.setSingleLine();
+        tunnelId.setTextColor(0xff242933);
+        tunnelId.setHintTextColor(0xff536175);
         tunnelId.setHint("Android tunnel ID");
         tunnelId.setText(getSharedPreferences("tunnel", MODE_PRIVATE).getString("id", ""));
-        layout.addView(tunnelId);
-        keyStatus = new TextView(this);
-        layout.addView(keyStatus);
-        enterKey = new Button(this);
-        enterKey.setText("Enter Android tunnel key");
-        layout.addView(enterKey);
+        connection.addView(tunnelId);
+        keyStatus = label("",14,0xff536175,false);
+        keyStatus.setPadding(0,dp(8),0,0);
+        connection.addView(keyStatus);
+        enterKey = action("Enter key");
+        connection.addView(enterKey);
         enterKey.setOnClickListener(v -> enterKeyDirectly());
-        importKey = new Button(this);
-        importKey.setText("Import Android tunnel key");
-        layout.addView(importKey);
-        forgetKey = new Button(this);
-        forgetKey.setText("Forget tunnel key");
-        layout.addView(forgetKey);
-        start = new Button(this);
-        start.setText("Start session");
-        layout.addView(start);
-        stop = new Button(this);
-        stop.setText("Stop session");
-        layout.addView(stop);
-        status = new TextView(this);
-        status.setTextSize(16);
-        layout.addView(status);
-        secret = new TextView(this);
-        secret.setTextIsSelectable(true);
-        secret.setTextSize(14);
-        layout.addView(secret);
-        Button audit = new Button(this);
-        audit.setText("View recent audit");
-        layout.addView(audit);
+        importKey = action("Import key file");
+        connection.addView(importKey);
+        forgetKey = action("Forget key");
+        connection.addView(forgetKey);
+        LinearLayout history = card(layout,"History");
+        history.addView(label("Recent tool calls and session events. No request contents or credentials are logged.",14,0xff536175,false));
+        Button audit = action("View recent audit");
+        history.addView(audit);
         audit.setOnClickListener(v -> showAudit());
         if (debugBuild) {
-            Button diagnostic = new Button(this);
-            diagnostic.setText("Native runtime diagnostics");
-            layout.addView(diagnostic);
+            Button diagnostic = action("Native runtime diagnostics");
+            history.addView(diagnostic);
             diagnostic.setOnClickListener(v -> runNativeDiagnostics(diagnostic));
+        }
+        LinearLayout safety = card(layout,"Access and security");
+        safety.addView(label("Disabled by default. An enabled session can capture the screen and operate navigation controls through an ADB shell helper. Sessions expire after 24 hours. Stop removes access.",14,0xff536175,false));
+        if (debugBuild) {
+            TextView warning = label("Development build: an authorised ADB host can extract the local tunnel key. Use only a separate, revocable Android credential, never the desktop key.",14,0xff984511,true);
+            warning.setPadding(0,dp(10),0,0);
+            safety.addView(warning);
         }
         scroll.addView(layout);
         setContentView(scroll);
@@ -135,9 +149,15 @@ public final class MainActivity extends Activity {
         stop.setOnClickListener(v -> stopService(new Intent(this, RemoteService.class)));
         handler.post(new Runnable() {
             public void run() {
-                setTextIfChanged(status, RemoteService.status + "\n" + RemoteService.tunnelStatus);
+                setTextIfChanged(sessionStatus, RemoteService.running ? "Session enabled" : "Disabled");
+                sessionStatus.setTextColor(RemoteService.running ? 0xff197044 : 0xff536175);
+                setTextIfChanged(status, RemoteService.running ? RemoteService.status : "Shell helper · Not connected");
+                boolean connected = RemoteService.tunnelStatus.equals("Tunnel runtime ready; control-plane poll verified");
+                setTextIfChanged(tunnelConnection, connected ? "OpenAI tunnel · Connected (poll verified)" : RemoteService.tunnelStatus);
+                tunnelConnection.setTextColor(connected ? 0xff197044 : 0xff536175);
                 String code = RemoteService.setupCode;
-                setTextIfChanged(secret, code.isEmpty() ? "" : "One-time ADB helper setup code:\n" + code);
+                setTextIfChanged(secret, code.isEmpty() ? "" : "One-time ADB helper setup code (do not share):\n" + code);
+                secret.setVisibility(code.isEmpty() ? View.GONE : View.VISIBLE);
                 // Avoid copying even the ephemeral setup token into screenshots or recents.
                 if (codeVisible != !code.isEmpty()) {
                     codeVisible = !code.isEmpty();
@@ -145,7 +165,7 @@ public final class MainActivity extends Activity {
                     else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 }
                 boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
-                setTextIfChanged(keyStatus, hasKey ? "Android tunnel key imported" : "No Android tunnel key");
+                setTextIfChanged(keyStatus, hasKey ? "Credential stored on this device" : "No Android tunnel credential stored");
                 start.setEnabled(!RemoteService.running);
                 stop.setEnabled(RemoteService.running);
                 tunnel.setEnabled(!RemoteService.running);
@@ -158,6 +178,43 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private LinearLayout column() {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        return view;
+    }
+    private TextView label(String text, int sp, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(sp);
+        view.setTextColor(color);
+        if (bold) view.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        return view;
+    }
+    private LinearLayout card(LinearLayout parent, String title) {
+        LinearLayout card = column();
+        android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(0xffffffff);
+        background.setStroke(dp(1), 0xffdce3ed);
+        background.setCornerRadius(dp(14));
+        card.setBackground(background);
+        card.setPadding(dp(16),dp(16),dp(16),dp(16));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin=dp(12);
+        parent.addView(card,params);
+        TextView heading=label(title,16,0xff075db5,true);
+        heading.setPadding(0,0,0,dp(8));
+        card.addView(heading);
+        return card;
+    }
+    private Button action(String text) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(48));
+        return button;
+    }
     // A credential-free probe can
     // validate the runtime from the real app process/SELinux domain.
     private void runNativeDiagnostics(Button button) {
@@ -318,7 +375,7 @@ public final class MainActivity extends Activity {
             long length = file.length(), start = Math.max(0,length - 8192);
             file.seek(start);
             byte[] data = new byte[(int)(length-start)]; file.readFully(data);
-            text = new String(data,java.nio.charset.StandardCharsets.UTF_8);
+            text = AuditPresentation.formatRecent(new String(data,java.nio.charset.StandardCharsets.UTF_8), start > 0);
         } catch(IOException ignored) { }
         new AlertDialog.Builder(this).setTitle("Session audit").setMessage(text).setPositiveButton("Close",null).show();
     }
