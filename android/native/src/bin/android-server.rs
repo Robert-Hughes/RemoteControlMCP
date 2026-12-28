@@ -334,7 +334,7 @@ mod android {
             self.execute(Request::Tap { x: p.x, y: p.y })
         }
         #[tool(
-            description = "Swipe between screen coordinates, duration 1–3000 milliseconds, after owner approval.",
+            description = "Swipe between screen coordinates, duration 1-3000 milliseconds.",
             annotations(
                 read_only_hint = false,
                 destructive_hint = true,
