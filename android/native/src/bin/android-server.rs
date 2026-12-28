@@ -11,7 +11,7 @@ mod android {
         ServerHandler,
         handler::server::tool::ToolRouter,
         handler::server::wrapper::Parameters,
-        model::{CallToolResult, ContentBlock, ServerInfo},
+        model::{CallToolResult, ContentBlock, ResourceContents, ServerInfo},
         tool, tool_handler, tool_router,
     };
     use schemars::JsonSchema;
@@ -95,6 +95,18 @@ mod android {
         path: String,
         data_base64: String,
     }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct BinaryRead {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct ProcessId {
+        pid: u32,
+    }
     #[tool_router]
     impl Server {
         fn new(
@@ -116,7 +128,14 @@ mod android {
             if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
                 return CallToolResult::error(vec![ContentBlock::text("Owner session expired.")]);
             }
-            if matches!(req, Request::Shell { .. }) && !self.allow_shell {
+            if matches!(
+                req,
+                Request::Shell { .. }
+                    | Request::LaunchProcess { .. }
+                    | Request::ProcessStatus { .. }
+                    | Request::StopProcess { .. }
+            ) && !self.allow_shell
+            {
                 return CallToolResult::error(vec![ContentBlock::text(
                     "Shell execution is not enabled for this owner session.",
                 )]);
@@ -137,6 +156,47 @@ mod android {
                 Ok(r) if r.ok => {
                     if matches!(req, Request::Screenshot) {
                         CallToolResult::success(vec![ContentBlock::image(r.text, "image/png")])
+                    } else if let Request::ReadBinaryFile { path, .. } = req {
+                        use base64::{Engine, prelude::BASE64_STANDARD};
+                        use remote_control_android::binary_content::{
+                            ReadBinaryFileContentKind, detect_mime, file_resource_uri,
+                        };
+                        let Ok(bytes) = BASE64_STANDARD.decode(&r.text) else {
+                            return CallToolResult::error(vec![ContentBlock::text(
+                                "Invalid file response.",
+                            )]);
+                        };
+                        let path = std::path::Path::new(&path);
+                        let (mime, kind) = detect_mime(path, &bytes);
+                        let content = match kind {
+                            ReadBinaryFileContentKind::Image => ContentBlock::image(r.text, mime),
+                            ReadBinaryFileContentKind::EmbeddedResource => ContentBlock::resource(
+                                ResourceContents::blob(r.text, file_resource_uri(path))
+                                    .with_mime_type(mime),
+                            ),
+                        };
+                        CallToolResult::success(vec![
+                            ContentBlock::text(format!(
+                                "Read {} bytes from {} as {mime}.",
+                                bytes.len(),
+                                path.display()
+                            )),
+                            content,
+                        ])
+                    } else if matches!(
+                        req,
+                        Request::LaunchProcess { .. }
+                            | Request::ProcessStatus { .. }
+                            | Request::StopProcess { .. }
+                    ) {
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&r.text) else {
+                            return CallToolResult::error(vec![ContentBlock::text(
+                                "Invalid process response.",
+                            )]);
+                        };
+                        let mut result = CallToolResult::success(vec![ContentBlock::text(r.text)]);
+                        result.structured_content = Some(value);
+                        result
                     } else {
                         CallToolResult::success(vec![ContentBlock::text(r.text)])
                     }
@@ -290,6 +350,21 @@ mod android {
             })
         }
         #[tool(
+            description = "Read a complete regular Android shared-storage file, previously staged upload, or managed job stdout/stderr log as a native MCP image or embedded binary resource, up to 10 MiB. Android/data and Android/obb excluded.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn read_binary_file(&self, Parameters(p): Parameters<BinaryRead>) -> CallToolResult {
+            self.execute(Request::ReadBinaryFile {
+                path: p.path,
+                max_bytes: p.max_bytes.unwrap_or(MAX_BINARY_FILE_BYTES),
+            })
+        }
+        #[tool(
             description = "Create a new regular file in an existing Android shared-storage directory from base64 data (up to 8192 decoded bytes). Refuses overwrite; Android/data and Android/obb excluded.",
             annotations(
                 read_only_hint = false,
@@ -306,6 +381,47 @@ mod android {
                 path: p.path,
                 data_base64: p.data_base64,
             })
+        }
+        #[tool(
+            description = "Launch a process as Android shell UID with literal executable and arguments. Supports detached execution, timeout action, bounded output tails, and durable stdout/stderr paths. Up to 8 concurrent and 32 launched jobs per session; 8 MiB retained output per stream, commands stop with the session.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = true
+            )
+        )]
+        async fn launch_process(
+            &self,
+            Parameters(p): Parameters<
+                remote_control_android::process_contract::LaunchProcessRequest,
+            >,
+        ) -> CallToolResult {
+            self.execute(Request::LaunchProcess { request: p })
+        }
+        #[tool(
+            description = "Check a process launched in this Android session by PID, including current status, exit code when available, stdout/stderr tail and durable log paths.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn process_status(&self, Parameters(p): Parameters<ProcessId>) -> CallToolResult {
+            self.execute(Request::ProcessStatus { pid: p.pid })
+        }
+        #[tool(
+            description = "Stop a managed process launched in this Android session by PID and return its status and output paths.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn stop_process(&self, Parameters(p): Parameters<ProcessId>) -> CallToolResult {
+            self.execute(Request::StopProcess { pid: p.pid })
         }
         #[tool(
             description = "Execute an Android shell-UID command. Requires an active session and attached shell helper. Timeout 1-30000 ms, bounded stdout and stderr.",
@@ -333,7 +449,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key, input_text, screenshot, list_packages, launch_app and shared-storage file tools operate via the authenticated shell helper. The shell tool executes commands as shell UID while an enabled session and helper are active. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key, input_text, screenshot, list_packages, launch_app and shared-storage file tools operate via the authenticated shell helper. The shell tool runs short commands as shell UID. launch_process instead starts an executable with literal arguments (choose /system/bin/sh explicitly for shell syntax), supports detached jobs whose output files persist, and process_status/stop_process manage jobs within the active session. Both run as shell UID while the session/helper are active. receive_file downloads a supplied ChatGPT file into the dedicated shell staging directory; read_binary_file returns native MCP image/resource output for shared-storage files up to 10 MiB. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
             )])
         }
         #[tool(
@@ -465,12 +581,16 @@ mod android {
                 "swipe" => "swipe",
                 "key" => "key",
                 "screenshot" => "screenshot",
+                "launch_process" => "launch_process",
+                "process_status" => "process_status",
+                "stop_process" => "stop_process",
                 "shell" => "shell",
                 "list_packages" => "list_packages",
                 "launch_app" => "launch_app",
                 "input_text" => "input_text",
                 "list_shared_files" => "list_shared_files",
                 "read_shared_file" => "read_shared_file",
+                "read_binary_file" => "read_binary_file",
                 "create_shared_file" => "create_shared_file",
                 "receive_file" => "receive_file",
                 _ => "unknown",

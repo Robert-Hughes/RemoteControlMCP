@@ -90,6 +90,7 @@ public final class RemoteService extends Service {
             session = new File(getFilesDir(), "session");
             if (!session.isDirectory() && !session.mkdir()) throw new IOException("Cannot create private session");
             android.system.Os.chmod(session.getAbsolutePath(), 0700);
+            removeIncompleteReceives();
 
             File binary = new File(getApplicationInfo().nativeLibraryDir, "libandroid_server.so");
             java.util.ArrayList<String> command = new java.util.ArrayList<>(java.util.Arrays.asList(binary.getAbsolutePath(),session.getAbsolutePath()));
@@ -311,6 +312,11 @@ public final class RemoteService extends Service {
             try { Thread.sleep(5000); } catch (InterruptedException e) { break; }
         }
     }
+    private void removeIncompleteReceives() {
+        if (session == null) return;
+        File[] transfers = session.listFiles((dir,name) -> name.matches("\\.receive-[0-9]{1,40}"));
+        if (transfers != null) for (File transfer : transfers) transfer.delete();
+    }
     @Override public void onDestroy() {
         deadline.removeCallbacksAndMessages(null);
         stopping.set(true);
@@ -329,6 +335,7 @@ public final class RemoteService extends Service {
             new File(session, "health.sock").delete();
             new File(session, "device-info").delete();
             new File(session, "device-info.tmp").delete();
+            removeIncompleteReceives();
         }
         audit("Session stopped");
         status = "Disabled";

@@ -1,4 +1,7 @@
 #[cfg(target_os = "android")]
+#[path = "../jobs.rs"]
+mod jobs;
+#[cfg(target_os = "android")]
 use base64::{Engine, prelude::BASE64_STANDARD};
 #[cfg(target_os = "android")]
 use remote_control_android::*;
@@ -209,6 +212,34 @@ fn read_shared_file(path: &str, offset: u64, max_bytes: u32) -> io::Result<Strin
     Ok(serde_json::json!({"offset":offset,"next_offset":next,"size":metadata.len(),"eof":next>=metadata.len(),"data_base64":BASE64_STANDARD.encode(bytes)}).to_string())
 }
 #[cfg(target_os = "android")]
+fn read_binary_file(path: &str, limit: u64) -> io::Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if !valid_binary_path(path) {
+        return Err(io::Error::other("Invalid binary path"));
+    }
+    let path = std::fs::canonicalize(path)?;
+    if !path.to_str().is_some_and(valid_binary_path) {
+        return Err(io::Error::other("Path resolves outside supported storage"));
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("Not a regular file"));
+    }
+    if metadata.len() > limit {
+        return Err(io::Error::other("File exceeds requested byte limit"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("File grew beyond requested byte limit"));
+    }
+    Ok(BASE64_STANDARD.encode(bytes))
+}
+#[cfg(target_os = "android")]
 fn create_shared_file(path: &str, data: &str) -> io::Result<String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -348,9 +379,24 @@ fn stage_upload(
         return Err(io::Error::other("Transfer SHA-256 mismatch"));
     }
     drop(file);
-    // Exclusive final placement: hard_link fails if the destination exists.
-    // Incoming temporary filename remains private and is deleted by its guard.
-    std::fs::hard_link(&temp.0, &destination)?;
+    // Android SELinux denies shell_data_file hardlinks. Atomic RENAME_NOREPLACE
+    // preserves the same exclusive final-placement guarantee without a hardlink.
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(temp.0.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    let renamed = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            1u32,
+        )
+    };
+    if renamed != 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(serde_json::json!({"path":destination,"size":size,"sha256":actual}).to_string())
 }
 #[cfg(target_os = "android")]
@@ -410,6 +456,7 @@ fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> 
             offset,
             max_bytes,
         } => read_shared_file(&path, offset, max_bytes),
+        Request::ReadBinaryFile { path, max_bytes } => read_binary_file(&path, max_bytes),
         Request::CreateSharedFile { path, data_base64 } => create_shared_file(&path, &data_base64),
         Request::Shell {
             command,
@@ -420,6 +467,9 @@ fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> 
             }
             run_shell(&command, timeout_ms, peer_fd)
         }
+        Request::LaunchProcess { .. }
+        | Request::ProcessStatus { .. }
+        | Request::StopProcess { .. } => return Response::error("Expected job manager"),
         Request::StageUpload { .. } => return Response::error("Expected staged transfer stream"),
         Request::Stop => return Response::ok("stopping"),
     };
@@ -462,6 +512,12 @@ fn main() -> io::Result<()> {
                 .exec();
             return Err(error);
         }
+        if args.get(1).is_some_and(|s| s == "--job-supervisor") {
+            return jobs::supervise(
+                args.get(2)
+                    .ok_or_else(|| io::Error::other("Missing job directory"))?,
+            );
+        }
         if !args.get(1).is_some_and(|s| s == "--binder-worker") {
             return Err(io::Error::other("Binder worker/launcher mode required"));
         }
@@ -476,6 +532,7 @@ fn main() -> io::Result<()> {
         }
         let deadline =
             boot_seconds().ok_or_else(|| io::Error::other("clock unavailable"))? + 24 * 60 * 60;
+        let mut jobs = jobs::Jobs::new()?;
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         loop {
@@ -497,14 +554,27 @@ fn main() -> io::Result<()> {
                 if !request.validate() {
                     return Err(io::Error::other("Invalid staged transfer"));
                 }
-                match stage_upload(&mut input, name, size, sha256) {
-                    Ok(v) => Response::ok(v),
-                    Err(e) => {
-                        write_frame(&mut output, &Response::error(e.to_string()))?;
-                        std::io::Write::flush(&mut output)?;
-                        return Err(io::Error::other("Staged transfer failed"));
-                    }
+                // Do not desynchronise the command stream on an early staging failure
+                // (e.g. existing destination). Drain exactly this bounded payload.
+                let mut limited = (&mut input).take(size);
+                let result = stage_upload(&mut limited, name, size, sha256);
+                if limited.limit() != 0 {
+                    io::copy(&mut limited, &mut io::sink())?;
                 }
+                if limited.limit() != 0 {
+                    return Err(io::Error::other("Incomplete staged transfer"));
+                }
+                match result {
+                    Ok(v) => Response::ok(v),
+                    Err(e) => Response::error(e.to_string()),
+                }
+            } else if matches!(
+                request,
+                Request::LaunchProcess { .. }
+                    | Request::ProcessStatus { .. }
+                    | Request::StopProcess { .. }
+            ) {
+                jobs.execute(request, libc::STDIN_FILENO)
             } else {
                 execute(request, true, libc::STDIN_FILENO)
             };

@@ -147,9 +147,11 @@ impl PendingFile {
             keep: false,
         })
     }
+    #[cfg(any(not(target_os = "android"), test))]
     pub fn commit(mut self) {
         self.keep = true;
     }
+    #[cfg(target_os = "android")]
     pub fn path(&self) -> &Path {
         &self.path
     }

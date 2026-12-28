@@ -1,6 +1,12 @@
+#[path = "../../../src/binary_content.rs"]
+pub mod binary_content;
+#[path = "../../../src/process_contract.rs"]
+pub mod process_contract;
+
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
+pub const MAX_BINARY_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const SHELL_UID: u32 = 2000;
 
@@ -42,6 +48,10 @@ pub enum Request {
         offset: u64,
         max_bytes: u32,
     },
+    ReadBinaryFile {
+        path: String,
+        max_bytes: u64,
+    },
     StageUpload {
         name: String,
         size: u64,
@@ -54,6 +64,15 @@ pub enum Request {
     Shell {
         command: String,
         timeout_ms: u32,
+    },
+    LaunchProcess {
+        request: process_contract::LaunchProcessRequest,
+    },
+    ProcessStatus {
+        pid: u32,
+    },
+    StopProcess {
+        pid: u32,
     },
     Stop,
 }
@@ -108,6 +127,8 @@ impl Request {
                     && !command.contains('\0')
                     && (1..=30_000).contains(&timeout_ms)
             }
+            Self::LaunchProcess { ref request } => valid_launch_request(request),
+            Self::ProcessStatus { pid } | Self::StopProcess { pid } => pid > 0,
             Self::LaunchApp { ref package } => valid_package(package),
             Self::InputText { ref text } => valid_input_text(text),
             Self::ListSharedFiles { ref path, limit } => {
@@ -118,6 +139,10 @@ impl Request {
                 max_bytes,
                 ..
             } => valid_shared_path(path) && (1..=1_048_576).contains(&max_bytes),
+            Self::ReadBinaryFile {
+                ref path,
+                max_bytes,
+            } => valid_binary_path(path) && (1..=MAX_BINARY_FILE_BYTES).contains(&max_bytes),
             Self::StageUpload {
                 ref name,
                 size,
@@ -149,13 +174,55 @@ impl Request {
             Self::ListSharedFiles { .. } => "list_shared_files",
             Self::ReadSharedFile { .. } => "read_shared_file",
             Self::CreateSharedFile { .. } => "create_shared_file",
+            Self::ReadBinaryFile { .. } => "read_binary_file",
             Self::StageUpload { .. } => "stage_upload",
             Self::Shell { .. } => "shell",
+            Self::LaunchProcess { .. } => "launch_process",
+            Self::ProcessStatus { .. } => "process_status",
+            Self::StopProcess { .. } => "stop_process",
             Self::Stop => "stop",
         }
     }
 }
 // These parameter checks are shared by MCP and the shell worker.
+pub const JOB_DIRECTORY: &str = "/data/local/tmp/remote-control-mcp-jobs";
+pub const MAX_JOB_OUTPUT: u64 = 8 * 1024 * 1024;
+pub fn valid_binary_path(path: &str) -> bool {
+    if valid_shared_path(path) {
+        return true;
+    }
+    if let Some(name) = path.strip_prefix(&format!("{UPLOAD_DIRECTORY}/")) {
+        return valid_stage_name(name);
+    }
+    if let Some(rest) = path.strip_prefix(&format!("{JOB_DIRECTORY}/")) {
+        let parts: Vec<_> = rest.split('/').collect();
+        return parts.len() == 3
+            && parts[0].starts_with("session-")
+            && valid_stage_name(parts[0])
+            && parts[1].parse::<u32>().is_ok_and(|n| (1..=32).contains(&n))
+            && matches!(parts[2], "stdout.log" | "stderr.log");
+    }
+    false
+}
+pub fn valid_launch_request(request: &process_contract::LaunchProcessRequest) -> bool {
+    let args = request.arguments.as_deref().unwrap_or_default();
+    let clean = |s: &str| !s.contains('\0') && s.len() <= 8192;
+    serde_json::to_vec(request).is_ok_and(|data| data.len() < 16_000)
+        && !request.process_name.is_empty()
+        && clean(&request.process_name)
+        && request.working_directory.as_deref().is_none_or(clean)
+        && args.len() <= 128
+        && args.iter().map(String::len).sum::<usize>() <= 32768
+        && args.iter().all(|s| clean(s))
+        && request.environment.variables.len() <= 64
+        && request.environment.variables.iter().all(|(key, val)| {
+            !key.is_empty() && !key.contains('=') && clean(key) && val.as_deref().is_none_or(clean)
+        })
+        && request.timeout_ms.is_none_or(|n| (1..=30_000).contains(&n))
+        && request
+            .max_output_bytes
+            .is_none_or(|n| (1..=65536).contains(&n))
+}
 pub const UPLOAD_DIRECTORY: &str = "/data/local/tmp/remote-control-mcp-uploads";
 pub fn valid_stage_name(name: &str) -> bool {
     !name.is_empty()
@@ -289,6 +356,48 @@ mod tests {
         ] {
             assert!(!valid_shared_path(path));
         }
+    }
+    #[test]
+    fn launch_contract_matches_desktop_and_validates_limits() {
+        use super::process_contract::*;
+        let mut req: LaunchProcessRequest = serde_json::from_str(r#"{"process_name":"/system/bin/sh","arguments":["-c","printf test"],"environment":{"inherit":true,"variables":{}},"detached":true}"#).unwrap();
+        assert!(valid_launch_request(&req));
+        assert!(
+            Request::LaunchProcess {
+                request: req.clone()
+            }
+            .validate()
+        );
+        req.timeout_ms = Some(30001);
+        assert!(!valid_launch_request(&req));
+        req.timeout_ms = Some(1);
+        req.max_output_bytes = Some(65537);
+        assert!(!valid_launch_request(&req));
+        req.max_output_bytes = Some(16384);
+        req.arguments = Some(vec!["x".repeat(16000)]);
+        assert!(!valid_launch_request(&req));
+        assert!(!Request::ProcessStatus { pid: 0 }.validate());
+        assert!(
+            !Request::ReadBinaryFile {
+                path: "/sdcard/Android/data/example/x".into(),
+                max_bytes: 100
+            }
+            .validate()
+        );
+        assert!(
+            !Request::ReadBinaryFile {
+                path: "/sdcard/Download/x".into(),
+                max_bytes: MAX_BINARY_FILE_BYTES + 1
+            }
+            .validate()
+        );
+        assert!(
+            Request::ReadBinaryFile {
+                path: "/sdcard/Download/x".into(),
+                max_bytes: 1
+            }
+            .validate()
+        );
     }
     #[test]
     fn framing() {

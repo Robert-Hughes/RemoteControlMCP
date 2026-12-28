@@ -12,6 +12,8 @@ Use this server to launch local processes and to read or modify regular files on
 - Use `insert_before_line` or `insert_after_line` to add text without replacing or reproducing an existing line.
 - Use `write_file` to replace a precise range of lines in a regular file, or to create a missing file when creation is explicitly enabled.
 
+- Use receive_file to transfer an available ChatGPT file directly to a new host path. Supply the file via the connector file argument, not a pasted signed URL; SHA-256 and byte count are returned. The tool refuses overwrite and files above 100 MiB.
+
 ## Launching processes
 
 - Set `working_directory` deliberately when the process depends on relative paths. If omitted, it defaults to the host temporary directory.

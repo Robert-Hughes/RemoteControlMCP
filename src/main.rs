@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod binary_content;
 mod disk_log;
 mod file_transfer;
 mod mcp;
+mod process_contract;
 mod protocol;
 mod runtime_environment;
 mod settings;
