@@ -14,7 +14,7 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status, secret, keyStatus;
     private CheckBox tunnel;
-    private Button start, stop, importKey, forgetKey;
+    private Button start, stop, importKey, enterKey, forgetKey;
     private EditText tunnelId;
     private boolean codeVisible;
     private boolean debugBuild;
@@ -61,6 +61,10 @@ public final class MainActivity extends Activity {
         layout.addView(tunnelId);
         keyStatus = new TextView(this);
         layout.addView(keyStatus);
+        enterKey = new Button(this);
+        enterKey.setText("Enter Android tunnel key");
+        layout.addView(enterKey);
+        enterKey.setOnClickListener(v -> enterKeyDirectly());
         importKey = new Button(this);
         importKey.setText("Import Android tunnel key");
         layout.addView(importKey);
@@ -146,7 +150,8 @@ public final class MainActivity extends Activity {
                 stop.setEnabled(RemoteService.running);
                 tunnel.setEnabled(!RemoteService.running);
                 tunnelId.setEnabled(!RemoteService.running && tunnel.isChecked());
-                importKey.setEnabled(!RemoteService.running && tunnel.isChecked());
+                enterKey.setEnabled(!RemoteService.running && tunnel.isChecked() && !hasKey);
+                importKey.setEnabled(!RemoteService.running && tunnel.isChecked() && !hasKey);
                 forgetKey.setEnabled(!RemoteService.running && hasKey);
                 handler.postDelayed(this, 500);
             }
@@ -207,6 +212,70 @@ public final class MainActivity extends Activity {
     }
     private static void setTextIfChanged(TextView view, String value) {
         if (!value.contentEquals(view.getText())) view.setText(value);
+    }
+    /** Direct owner input into final app-private credential storage. No staging file. */
+    private void enterKeyDirectly() {
+        File destination = new File(getFilesDir(),"tunnel.key");
+        if (RemoteService.running || destination.exists()) return;
+        EditText input = new EditText(this);
+        input.setHint("Paste Android-only runtime key");
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        input.setSaveEnabled(false);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(65536)});
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int)(20 * getResources().getDisplayMetrics().density);
+        content.setPadding(pad,0,pad,0);
+        TextView notice = new TextView(this);
+        notice.setText(debugBuild
+                ? "Use only this phone's separately created revocable key. Authorised ADB hosts can extract it from this debug build. The key is masked and saved directly in private app storage."
+                : "Use only this phone's separately created key. It is masked and saved directly in private app storage.");
+        content.addView(notice);
+        content.addView(input);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Enter Android tunnel key")
+                .setView(content)
+                .setPositiveButton("Save key",null)
+                .setNegativeButton("Cancel",null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            input.requestFocus();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (RemoteService.running || destination.exists()) {
+                    input.setError("Stop the session and forget the existing key first");
+                    return;
+                }
+                String key = input.getText().toString().trim();
+                if (key.isEmpty() || key.chars().anyMatch(Character::isWhitespace)) {
+                    input.setError("Enter a nonempty runtime key without whitespace");
+                    return;
+                }
+                byte[] bytes = key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                boolean created = false;
+                try {
+                    // createNewFile is exclusive; existing credential is never overwritten.
+                    created = destination.createNewFile();
+                    if (!created) throw new IOException("Credential exists");
+                    android.system.Os.chmod(destination.getAbsolutePath(),0600);
+                    try (FileOutputStream file = new FileOutputStream(destination,false)) { file.write(bytes); }
+                    input.getText().clear();
+                    dialog.dismiss();
+                } catch(Exception ignored) {
+                    if(created) destination.delete();
+                    input.setError("Could not save key");
+                } finally {
+                    java.util.Arrays.fill(bytes,(byte)0);
+                }
+            });
+        });
+        dialog.setOnDismissListener(d -> input.getText().clear());
+        dialog.show();
     }
     private void pickKey() {
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);

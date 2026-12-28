@@ -268,6 +268,29 @@ Set-Acl -LiteralPath $KeyFile -AclObject $keyAcl
 $KeyReference = "file:$KeyFile"
 ```
 
+### Rotating an existing Windows runtime key without a staged secret
+
+The existing per-user tunnel runtime key can be replaced using the masked prompt in
+`scripts/Rotate-MantaRuntimeKey.ps1`. It changes only the final
+`remote-control-mcp.key` file, preserving its permissions, and does not change the
+tunnel profile/ID or start/stop any process. Its prior credential is held only in
+that interactive process's memory for rollback; no additional secret file is
+created. Do not close the prompt before verifying the new tunnel.
+
+1. Verify an independent device-control path is available in case the desktop tunnel
+   restarts unsuccessfully. Run the known local rotation script interactively.
+2. Paste the separately created restricted runtime key at the masked prompt.
+3. After the new credential is written, leave the prompt waiting for KEEP or RESTORE.
+4. Stop and restart only the existing desktop tunnel with the application GUI.
+   Verify a real remote MCP ping through the same connector and tunnel ID.
+5. If the replacement works, enter KEEP. Otherwise enter RESTORE, then restart
+   the old tunnel and verify the connector again. Do not revoke the original key
+   until the new credential has been independently verified.
+
+On a machine whose PowerShell execution policy blocks local scripts, use an
+explicit, owner-approved process-scoped execution policy exemption for this
+known script only. Do not change the user's or computer's saved execution policy.
+
 ### macOS (bash or zsh)
 
 Resolve the Homebrew-installed executable and define the tunnel settings:
