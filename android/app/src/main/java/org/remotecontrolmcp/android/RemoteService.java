@@ -256,7 +256,7 @@ public final class RemoteService extends Service {
             String polling = "control-plane awaiting successful poll";
             try {
                 ready = readyResponse(healthResponse(health,"/readyz"));
-                polling = controlPlaneStatus(healthResponse(health,"/health/control-plane?details=true"));
+                polling = controlPlaneStatus(healthResponse(health,"/health/control-plane"));
             } catch (IOException ignored) { }
             if (stopping.get() || !active.isAlive()) break;
             String current = (ready ? "Tunnel runtime ready" : "Tunnel runtime not ready") + "; " + polling;
