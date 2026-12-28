@@ -57,6 +57,41 @@ mod android {
         command: String,
         timeout_ms: u32,
     }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct PackageList {
+        #[serde(default)]
+        include_system: bool,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct AppLaunch {
+        package: String,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct TextInput {
+        text: String,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct SharedList {
+        path: String,
+        limit: u32,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct SharedRead {
+        path: String,
+        offset: u64,
+        max_bytes: u32,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct SharedCreate {
+        path: String,
+        data_base64: String,
+    }
     #[tool_router]
     impl Server {
         fn new(
@@ -113,6 +148,93 @@ mod android {
         }
 
         #[tool(
+            description = "List installed Android package names. Defaults to third-party packages; include_system=true includes system packages.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn list_packages(&self, Parameters(p): Parameters<PackageList>) -> CallToolResult {
+            self.execute(Request::ListPackages {
+                include_system: p.include_system,
+            })
+        }
+        #[tool(
+            description = "Launch the main launcher activity for an installed Android package, identified by package name.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = false,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
+        async fn launch_app(&self, Parameters(p): Parameters<AppLaunch>) -> CallToolResult {
+            self.execute(Request::LaunchApp { package: p.package })
+        }
+        #[tool(
+            description = "Enter literal printable ASCII text into the currently focused input target. Up to 512 characters; the Android reserved %s sequence is excluded.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
+        async fn input_text(&self, Parameters(p): Parameters<TextInput>) -> CallToolResult {
+            self.execute(Request::InputText { text: p.text })
+        }
+        #[tool(
+            description = "List immediate entries in an Android shared-storage directory (/sdcard or /storage/emulated/0), returning up to limit (1-500). Android/data and Android/obb excluded.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn list_shared_files(&self, Parameters(p): Parameters<SharedList>) -> CallToolResult {
+            self.execute(Request::ListSharedFiles {
+                path: p.path,
+                limit: p.limit,
+            })
+        }
+        #[tool(
+            description = "Read a regular Android shared-storage file chunk as base64 JSON with size, offset, next_offset and eof. Max 1 MiB per call. Android/data and Android/obb excluded.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn read_shared_file(&self, Parameters(p): Parameters<SharedRead>) -> CallToolResult {
+            self.execute(Request::ReadSharedFile {
+                path: p.path,
+                offset: p.offset,
+                max_bytes: p.max_bytes,
+            })
+        }
+        #[tool(
+            description = "Create a new regular file in an existing Android shared-storage directory from base64 data (up to 8192 decoded bytes). Refuses overwrite; Android/data and Android/obb excluded.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = false,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
+        async fn create_shared_file(
+            &self,
+            Parameters(p): Parameters<SharedCreate>,
+        ) -> CallToolResult {
+            self.execute(Request::CreateSharedFile {
+                path: p.path,
+                data_base64: p.data_base64,
+            })
+        }
+        #[tool(
             description = "Execute an Android shell-UID command. Requires an active session and attached shell helper. Timeout 1-30000 ms, bounded stdout and stderr.",
             annotations(
                 read_only_hint = false,
@@ -138,7 +260,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; The shell tool executes commands as shell UID while an enabled session and helper are active. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key, input_text, screenshot, list_packages, launch_app and shared-storage file tools operate via the authenticated shell helper. The shell tool executes commands as shell UID while an enabled session and helper are active. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
             )])
         }
         #[tool(
@@ -188,10 +310,10 @@ mod android {
             eprintln!("Android device info request {id}");
             let end = std::time::Instant::now() + Duration::from_secs(2);
             while std::time::Instant::now() < end {
-                if let Ok(reply) = fs::read_to_string(&self.device_info_path) {
-                    if let Some(state) = remote_control_android::device_info_reply(&reply, id) {
-                        return CallToolResult::success(vec![ContentBlock::text(state)]);
-                    }
+                if let Ok(reply) = fs::read_to_string(&self.device_info_path)
+                    && let Some(state) = remote_control_android::device_info_reply(&reply, id)
+                {
+                    return CallToolResult::success(vec![ContentBlock::text(state)]);
                 }
                 // Calls are serialised by the current-thread runtime, as with the existing
                 // synchronous helper protocol, so concurrent requests cannot replace replies.
@@ -271,6 +393,12 @@ mod android {
                 "key" => "key",
                 "screenshot" => "screenshot",
                 "shell" => "shell",
+                "list_packages" => "list_packages",
+                "launch_app" => "launch_app",
+                "input_text" => "input_text",
+                "list_shared_files" => "list_shared_files",
+                "read_shared_file" => "read_shared_file",
+                "create_shared_file" => "create_shared_file",
                 _ => "unknown",
             };
             eprintln!("android request: {name}");

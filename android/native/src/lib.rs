@@ -24,6 +24,28 @@ pub enum Request {
         key: Key,
     },
     Screenshot,
+    ListPackages {
+        include_system: bool,
+    },
+    LaunchApp {
+        package: String,
+    },
+    InputText {
+        text: String,
+    },
+    ListSharedFiles {
+        path: String,
+        limit: u32,
+    },
+    ReadSharedFile {
+        path: String,
+        offset: u64,
+        max_bytes: u32,
+    },
+    CreateSharedFile {
+        path: String,
+        data_base64: String,
+    },
     Shell {
         command: String,
         timeout_ms: u32,
@@ -81,6 +103,20 @@ impl Request {
                     && !command.contains('\0')
                     && (1..=30_000).contains(&timeout_ms)
             }
+            Self::LaunchApp { ref package } => valid_package(package),
+            Self::InputText { ref text } => valid_input_text(text),
+            Self::ListSharedFiles { ref path, limit } => {
+                valid_shared_path(path) && (1..=500).contains(&limit)
+            }
+            Self::ReadSharedFile {
+                ref path,
+                max_bytes,
+                ..
+            } => valid_shared_path(path) && (1..=1_048_576).contains(&max_bytes),
+            Self::CreateSharedFile {
+                ref path,
+                ref data_base64,
+            } => valid_shared_path(path) && data_base64.len() <= 10924,
             _ => true,
         }
     }
@@ -92,10 +128,66 @@ impl Request {
             Self::Swipe { .. } => "swipe",
             Self::Key { .. } => "key",
             Self::Screenshot => "screenshot",
+            Self::ListPackages { .. } => "list_packages",
+            Self::LaunchApp { .. } => "launch_app",
+            Self::InputText { .. } => "input_text",
+            Self::ListSharedFiles { .. } => "list_shared_files",
+            Self::ReadSharedFile { .. } => "read_shared_file",
+            Self::CreateSharedFile { .. } => "create_shared_file",
             Self::Shell { .. } => "shell",
             Self::Stop => "stop",
         }
     }
+}
+// These parameter checks are shared by MCP and the shell worker.
+pub fn valid_package(package: &str) -> bool {
+    !package.is_empty()
+        && package.len() <= 255
+        && package.split('.').all(|segment| {
+            let mut chars = segment.bytes();
+            chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+}
+pub fn valid_input_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 512
+        && text.bytes().all(|c| (32..=126).contains(&c))
+        && !text.contains("%s")
+}
+pub fn valid_shared_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 1024
+        || path.chars().any(char::is_control)
+        || path.contains('\\')
+    {
+        return false;
+    }
+    let path = path.trim_end_matches('/');
+    let rest = if path == "/sdcard" || path == "/storage/emulated/0" {
+        ""
+    } else if let Some(rest) = path.strip_prefix("/sdcard/") {
+        rest
+    } else if let Some(rest) = path.strip_prefix("/storage/emulated/0/") {
+        rest
+    } else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let parts: Vec<_> = rest.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
+        return false;
+    }
+    !(parts.len() >= 2
+        && parts[0].eq_ignore_ascii_case("Android")
+        && (parts[1].eq_ignore_ascii_case("data") || parts[1].eq_ignore_ascii_case("obb")))
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +232,39 @@ pub fn read_frame<T: serde::de::DeserializeOwned>(reader: &mut impl Read) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_parameters() {
+        for p in ["android", "org.remotecontrolmcp.android", "com.app_123"] {
+            assert!(valid_package(p));
+        }
+        for p in ["", "-p", "org..app", "org.app;id", "org/abc", "123.org"] {
+            assert!(!valid_package(p));
+        }
+        for s in ["hello world", "a;$(id)", "100%", "!#"] {
+            assert!(valid_input_text(s));
+        }
+        for s in ["", "new\nline", "%s", "é"] {
+            assert!(!valid_input_text(s));
+        }
+        for path in [
+            "/sdcard",
+            "/sdcard/Download/file.txt",
+            "/storage/emulated/0/Pictures/x.png",
+        ] {
+            assert!(valid_shared_path(path));
+        }
+        for path in [
+            "/data/local/tmp",
+            "/sdcard/../data",
+            "/sdcard/Android/data/a",
+            "/sdcard/Android/obb",
+            "/storage/emulated/1/file",
+            "/sdcard//bad",
+            "/sdcard/./a",
+        ] {
+            assert!(!valid_shared_path(path));
+        }
+    }
     #[test]
     fn framing() {
         let mut data = vec![];

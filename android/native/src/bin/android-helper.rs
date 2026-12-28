@@ -144,6 +144,154 @@ fn run_shell(command: &str, timeout_ms: u32, peer_fd: std::os::fd::RawFd) -> io:
     ))
 }
 #[cfg(target_os = "android")]
+fn shared_existing(path: &str) -> io::Result<std::path::PathBuf> {
+    if !valid_shared_path(path) {
+        return Err(io::Error::other("Path outside supported shared storage"));
+    }
+    let canonical = std::fs::canonicalize(path)?;
+    if !canonical.to_str().is_some_and(valid_shared_path) {
+        return Err(io::Error::other(
+            "Path resolves outside supported shared storage",
+        ));
+    }
+    Ok(canonical)
+}
+#[cfg(target_os = "android")]
+fn list_shared_files(path: &str, limit: u32) -> io::Result<String> {
+    let path = shared_existing(path)?;
+    let mut items = Vec::new();
+    let mut truncated = false;
+    for entry in std::fs::read_dir(path)? {
+        if items.len() >= limit as usize {
+            truncated = true;
+            break;
+        }
+        let entry = entry?;
+        let typ = entry.file_type()?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = if typ.is_dir() {
+            "directory"
+        } else if typ.is_file() {
+            "file"
+        } else {
+            "other"
+        };
+        let size = if typ.is_file() {
+            entry.metadata().ok().map(|m| m.len())
+        } else {
+            None
+        };
+        items.push(serde_json::json!({"name":name,"kind":kind,"size":size}));
+    }
+    items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(serde_json::json!({"entries":items,"truncated":truncated}).to_string())
+}
+#[cfg(target_os = "android")]
+fn read_shared_file(path: &str, offset: u64, max_bytes: u32) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = shared_existing(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("Not a regular file"));
+    }
+    if offset > metadata.len() {
+        return Err(io::Error::other("Offset beyond file length"));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64).read_to_end(&mut bytes)?;
+    let next = offset + bytes.len() as u64;
+    Ok(serde_json::json!({"offset":offset,"next_offset":next,"size":metadata.len(),"eof":next>=metadata.len(),"data_base64":BASE64_STANDARD.encode(bytes)}).to_string())
+}
+#[cfg(target_os = "android")]
+fn create_shared_file(path: &str, data: &str) -> io::Result<String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let data = BASE64_STANDARD
+        .decode(data)
+        .map_err(|_| io::Error::other("Invalid base64"))?;
+    if data.len() > 8192 {
+        return Err(io::Error::other("File data too large"));
+    }
+    let given = std::path::Path::new(path);
+    let parent = given
+        .parent()
+        .and_then(|p| p.to_str())
+        .ok_or_else(|| io::Error::other("Invalid parent"))?;
+    let target = shared_existing(parent)?.join(
+        given
+            .file_name()
+            .ok_or_else(|| io::Error::other("Invalid filename"))?,
+    );
+    if !target.to_str().is_some_and(valid_shared_path) {
+        return Err(io::Error::other("Invalid destination"));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&target)?;
+    if let Err(error) = file.write_all(&data) {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
+    Ok(serde_json::json!({"bytes_created":data.len()}).to_string())
+}
+#[cfg(target_os = "android")]
+fn list_packages(include_system: bool) -> io::Result<String> {
+    let mut args = vec!["package", "list", "packages"];
+    if !include_system {
+        args.push("-3");
+    }
+    let raw = run_fixed("/system/bin/cmd", &args, 128 * 1024)?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut packages: Vec<_> = text
+        .lines()
+        .filter_map(|s| s.trim().strip_prefix("package:"))
+        .filter(|s| valid_package(s))
+        .collect();
+    packages.sort_unstable();
+    serde_json::to_string(&packages).map_err(io::Error::other)
+}
+#[cfg(target_os = "android")]
+fn launch_app(package: &str) -> io::Result<String> {
+    let raw = run_fixed(
+        "/system/bin/cmd",
+        &[
+            "package",
+            "resolve-activity",
+            "--brief",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+            package,
+        ],
+        4096,
+    )?;
+    let text = String::from_utf8_lossy(&raw);
+    let component = text
+        .lines()
+        .rev()
+        .find(|s| {
+            s.split_once('/').is_some_and(|(p, c)| {
+                p == package
+                    && !c.is_empty()
+                    && c.bytes()
+                        .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'.' | b'_' | b'$'))
+            })
+        })
+        .ok_or_else(|| io::Error::other("No launcher activity found"))?;
+    run_fixed("/system/bin/am", &["start", "-n", component], 4096)
+        .map(|v| String::from_utf8_lossy(&v).trim().to_owned())
+}
+#[cfg(target_os = "android")]
 fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> Response {
     if !request.validate() {
         return Response::error("out-of-range input");
@@ -189,6 +337,18 @@ fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> 
                     .ok_or_else(|| io::Error::other("screencap did not return PNG"))?;
                 Ok(BASE64_STANDARD.encode(&v[start..]))
             }),
+        Request::ListPackages { include_system } => list_packages(include_system),
+        Request::LaunchApp { package } => launch_app(&package),
+        Request::InputText { text } => {
+            run_fixed("/system/bin/input", &["text", &text], 1024).map(|_| "ok".into())
+        }
+        Request::ListSharedFiles { path, limit } => list_shared_files(&path, limit),
+        Request::ReadSharedFile {
+            path,
+            offset,
+            max_bytes,
+        } => read_shared_file(&path, offset, max_bytes),
+        Request::CreateSharedFile { path, data_base64 } => create_shared_file(&path, &data_base64),
         Request::Shell {
             command,
             timeout_ms,
