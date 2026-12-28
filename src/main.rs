@@ -3,6 +3,7 @@
 mod app;
 mod binary_content;
 mod disk_log;
+mod file_core;
 mod file_transfer;
 mod mcp;
 mod process_contract;

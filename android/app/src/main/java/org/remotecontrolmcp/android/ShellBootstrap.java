@@ -14,7 +14,7 @@ public final class ShellBootstrap {
     static final String AUTHORITY=PACKAGE+".helper.bootstrap";
     static final String DESCRIPTOR=PACKAGE+".shell.v1";
     static final int EXECUTE=IBinder.FIRST_CALL_TRANSACTION, STOP=EXECUTE+1, PING=STOP+1;
-    static final int MAX_REQUEST=16384, MAX_RESPONSE=16*1024*1024;
+    static final int MAX_REQUEST=4*1024*1024, MAX_RESPONSE=16*1024*1024;
 
     public static void main(String[] args) {
         try {
@@ -127,17 +127,11 @@ public final class ShellBootstrap {
             if (code==PING) { reply.writeNoException(); reply.writeInt(2000); return true; }
             if (code==STOP) { reply.writeNoException(); close(); return true; }
             if (code!=EXECUTE) return super.onTransact(code,data,reply,flags);
-            byte[] request=data.createByteArray();
+            int requestSize=data.readInt();
+            long size=data.readLong();
             ParcelFileDescriptor upload=data.readTypedObject(ParcelFileDescriptor.CREATOR);
-            if (request==null || request.length==0 || request.length>MAX_REQUEST)
-                throw new IllegalArgumentException("Invalid request size");
-            long size;
-            try{
-                org.json.JSONObject command=new org.json.JSONObject(new String(request,java.nio.charset.StandardCharsets.UTF_8));
-                size="stage_upload".equals(command.optString("operation"))?command.optLong("size",-1):-1;
-                if ((upload!=null)!=(size>=0)||size>100L*1024*1024)
-                    throw new IllegalArgumentException("Invalid input pipe");
-            }catch(org.json.JSONException e){throw new IllegalArgumentException("Invalid request");}
+            if (requestSize<1 || requestSize>MAX_REQUEST || upload==null || size<0 || size>100L*1024*1024)
+                throw new IllegalArgumentException("Invalid request pipe size");
             synchronized(this) {
                 if (pendingPipe!=null) throw new IllegalStateException("Another shell request is running");
                 try {
@@ -146,7 +140,7 @@ public final class ShellBootstrap {
                     pendingInput=upload;
                     reply.writeNoException();
                     reply.writeTypedObject(pipe[0],Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
-                    worker.execute(()->execute(request,pipe[1],upload,size));
+                    worker.execute(()->execute(requestSize,pipe[1],upload,size));
                     return true;
                 } catch(IOException e) {
                     throw new IllegalStateException("Could not create response pipe");
@@ -154,7 +148,7 @@ public final class ShellBootstrap {
             }
         }
 
-        private void execute(byte[] request,ParcelFileDescriptor pipe,ParcelFileDescriptor upload,long uploadSize) {
+        private void execute(int requestSize,ParcelFileDescriptor pipe,ParcelFileDescriptor upload,long uploadSize) {
             try (DataOutputStream response=new DataOutputStream(new ParcelFileDescriptor.AutoCloseOutputStream(pipe))) {
                 if (closed.get()) return;
                 if (child==null) {
@@ -165,19 +159,28 @@ public final class ShellBootstrap {
                     output=new DataInputStream(p.getInputStream());
                     if(closed.get()) { p.getOutputStream().close();return; }
                 }
-                input.writeInt(request.length);input.write(request);input.flush();
-                if(upload!=null){
-                    try(InputStream source=new ParcelFileDescriptor.AutoCloseInputStream(upload)){
-                        byte[] chunk=new byte[65536];
-                        long remaining=uploadSize;
-                        while(remaining>0){
-                            int count=source.read(chunk,0,(int)Math.min(chunk.length,remaining));
-                            if(count<0)throw new EOFException();
-                            input.write(chunk,0,count);remaining-=count;
-                        }
-                        input.flush();
-                    } finally{pendingInput=null;}
-                }
+                // The entire bounded request is carried by a PFD, not a Binder parcel.
+                // Parse the JSON before forwarding any extra raw upload; the Rust worker
+                // validates typed parameters again. Both endpoints must agree on lengths.
+                try(DataInputStream source=new DataInputStream(new ParcelFileDescriptor.AutoCloseInputStream(upload))){
+                    byte[] request=new byte[requestSize];
+                    source.readFully(request);
+                    org.json.JSONObject command;
+                    try { command=new org.json.JSONObject(new String(request,java.nio.charset.StandardCharsets.UTF_8)); }
+                    catch(org.json.JSONException e){throw new IOException("Invalid request");}
+                    boolean stage="stage_upload".equals(command.optString("operation"));
+                    if ((stage && command.optLong("size",-1)!=uploadSize) || (!stage && uploadSize!=0))
+                        throw new IOException("Invalid upload size");
+                    input.writeInt(requestSize);input.write(request);input.flush();
+                    byte[] chunk=new byte[65536];
+                    long remaining=uploadSize;
+                    while(remaining>0){
+                        int count=source.read(chunk,0,(int)Math.min(chunk.length,remaining));
+                        if(count<0)throw new EOFException();
+                        input.write(chunk,0,count);remaining-=count;
+                    }
+                    input.flush();
+                } finally{pendingInput=null;}
                 int length=output.readInt();
                 if(length<1||length>MAX_RESPONSE)throw new IOException("Invalid native response");
                 response.writeInt(length);

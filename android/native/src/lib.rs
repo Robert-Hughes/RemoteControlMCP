@@ -1,5 +1,7 @@
 #[path = "../../../src/binary_content.rs"]
 pub mod binary_content;
+#[path = "../../../src/file_core/mod.rs"]
+pub mod file_core;
 #[path = "../../../src/process_contract.rs"]
 pub mod process_contract;
 
@@ -74,6 +76,24 @@ pub enum Request {
     StopProcess {
         pid: u32,
     },
+    ReadFile {
+        request: file_core::contract::ReadFileRequest,
+    },
+    WriteFile {
+        request: file_core::contract::WriteFileRequest,
+    },
+    InsertBeforeLine {
+        request: file_core::contract::InsertFileRequest,
+    },
+    InsertAfterLine {
+        request: file_core::contract::InsertFileRequest,
+    },
+    ListDirectory {
+        request: file_core::inspect::ListDirectoryRequest,
+    },
+    FileInfo {
+        request: file_core::inspect::FileInfoRequest,
+    },
     Stop,
 }
 #[derive(Debug, Copy, Clone, Deserialize, Serialize, schemars::JsonSchema)]
@@ -126,6 +146,22 @@ impl Request {
                     && command.len() <= 8192
                     && !command.contains('\0')
                     && (1..=30_000).contains(&timeout_ms)
+            }
+            Self::ListDirectory { ref request } => {
+                valid_shared_path(&request.path) && (1..=500).contains(&request.limit)
+            }
+            Self::FileInfo { ref request } => valid_binary_path(&request.path),
+            Self::ReadFile { ref request } => {
+                valid_binary_path(&request.path)
+                    && file_core::read_file::validate_read_file_fields(request).is_ok()
+            }
+            Self::WriteFile { ref request } => {
+                valid_shared_path(&request.path)
+                    && file_core::write_file::validate_write_file_fields(request).is_ok()
+            }
+            Self::InsertBeforeLine { ref request } | Self::InsertAfterLine { ref request } => {
+                valid_shared_path(&request.path)
+                    && file_core::insert_file::validate_insert_file_fields(request).is_ok()
             }
             Self::LaunchProcess { ref request } => valid_launch_request(request),
             Self::ProcessStatus { pid } | Self::StopProcess { pid } => pid > 0,
@@ -180,6 +216,12 @@ impl Request {
             Self::LaunchProcess { .. } => "launch_process",
             Self::ProcessStatus { .. } => "process_status",
             Self::StopProcess { .. } => "stop_process",
+            Self::ReadFile { .. } => "read_file",
+            Self::WriteFile { .. } => "write_file",
+            Self::InsertBeforeLine { .. } => "insert_before_line",
+            Self::InsertAfterLine { .. } => "insert_after_line",
+            Self::ListDirectory { .. } => "list_directory",
+            Self::FileInfo { .. } => "file_info",
             Self::Stop => "stop",
         }
     }
@@ -398,6 +440,56 @@ mod tests {
             }
             .validate()
         );
+    }
+    #[test]
+    fn line_file_contract_preserves_bounds_and_storage_policy() {
+        use file_core::contract::*;
+        let mut write = WriteFileRequest {
+            path: "/sdcard/Download/synthetic.txt".into(),
+            start_line: 1,
+            end_line: 1,
+            expected_text: "old".into(),
+            text: "literal ;$(id)".into(),
+            create_if_missing: false,
+        };
+        assert!(
+            Request::WriteFile {
+                request: write.clone()
+            }
+            .validate()
+        );
+        write.path = "/sdcard/Android/data/forbidden.txt".into();
+        assert!(
+            !Request::WriteFile {
+                request: write.clone()
+            }
+            .validate()
+        );
+        write.path = "/sdcard/../data/local/tmp/x".into();
+        assert!(
+            !Request::WriteFile {
+                request: write.clone()
+            }
+            .validate()
+        );
+        write.path = "/sdcard/Download/synthetic.txt".into();
+        write.text = "x".repeat(256 * 1024 + 1);
+        assert!(
+            !Request::WriteFile {
+                request: write.clone()
+            }
+            .validate()
+        );
+        // Even maximum JSON escaping fits the 4 MiB request PFD cap.
+        write.text = "\0".repeat(256 * 1024);
+        write.expected_text = "\0".repeat(256 * 1024);
+        let request = Request::WriteFile { request: write };
+        assert!(request.validate());
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &request).unwrap();
+        assert!(frame.len() < 4 * 1024 * 1024);
+        let req = read_frame::<Request>(&mut &frame[..]).unwrap();
+        assert!(req.validate());
     }
     #[test]
     fn framing() {

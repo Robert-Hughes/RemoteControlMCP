@@ -162,32 +162,8 @@ fn shared_existing(path: &str) -> io::Result<std::path::PathBuf> {
 #[cfg(target_os = "android")]
 fn list_shared_files(path: &str, limit: u32) -> io::Result<String> {
     let path = shared_existing(path)?;
-    let mut items = Vec::new();
-    let mut truncated = false;
-    for entry in std::fs::read_dir(path)? {
-        if items.len() >= limit as usize {
-            truncated = true;
-            break;
-        }
-        let entry = entry?;
-        let typ = entry.file_type()?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let kind = if typ.is_dir() {
-            "directory"
-        } else if typ.is_file() {
-            "file"
-        } else {
-            "other"
-        };
-        let size = if typ.is_file() {
-            entry.metadata().ok().map(|m| m.len())
-        } else {
-            None
-        };
-        items.push(serde_json::json!({"name":name,"kind":kind,"size":size}));
-    }
-    items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Ok(serde_json::json!({"entries":items,"truncated":truncated}).to_string())
+    serde_json::to_string(&file_core::inspect::list_directory(&path, limit)?)
+        .map_err(io::Error::other)
 }
 #[cfg(target_os = "android")]
 fn read_shared_file(path: &str, offset: u64, max_bytes: u32) -> io::Result<String> {
@@ -379,25 +355,20 @@ fn stage_upload(
         return Err(io::Error::other("Transfer SHA-256 mismatch"));
     }
     drop(file);
-    // Android SELinux denies shell_data_file hardlinks. Atomic RENAME_NOREPLACE
-    // preserves the same exclusive final-placement guarantee without a hardlink.
-    use std::os::unix::ffi::OsStrExt;
-    let from = std::ffi::CString::new(temp.0.as_os_str().as_bytes())?;
-    let to = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
-    let renamed = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            1u32,
-        )
-    };
-    if renamed != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    file_core::write_file::commit_creation(&temp.0, &destination)?;
     Ok(serde_json::json!({"path":destination,"size":size,"sha256":actual}).to_string())
+}
+#[cfg(target_os = "android")]
+fn insert_line(
+    request: file_core::contract::InsertFileRequest,
+    position: file_core::contract::InsertFilePosition,
+) -> io::Result<String> {
+    let path = file_core::file_path::resolve_android_file(&request.path, true, true)
+        .map_err(io::Error::other)?;
+    serde_json::to_string(&file_core::insert_file::insert_file_blocking(
+        request, path, position,
+    ))
+    .map_err(io::Error::other)
 }
 #[cfg(target_os = "android")]
 fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> Response {
@@ -456,7 +427,44 @@ fn execute(request: Request, allow_shell: bool, peer_fd: std::os::fd::RawFd) -> 
             offset,
             max_bytes,
         } => read_shared_file(&path, offset, max_bytes),
+        Request::ListDirectory { request } => list_shared_files(&request.path, request.limit),
+        Request::FileInfo { request } => {
+            let path = if matches!(request.path.as_str(), "/sdcard" | "/storage/emulated/0") {
+                shared_existing(&request.path)
+            } else {
+                file_core::file_path::resolve_android_file(&request.path, false, false)
+                    .map_err(io::Error::other)
+            };
+            path.and_then(|path| {
+                serde_json::to_string(&file_core::inspect::file_info(&path)?)
+                    .map_err(io::Error::other)
+            })
+        }
         Request::ReadBinaryFile { path, max_bytes } => read_binary_file(&path, max_bytes),
+        Request::ReadFile { request } => {
+            file_core::file_path::resolve_android_file(&request.path, false, true)
+                .map_err(io::Error::other)
+                .and_then(|path| {
+                    serde_json::to_string(&file_core::read_file::read_file_blocking(request, path))
+                        .map_err(io::Error::other)
+                })
+        }
+        Request::WriteFile { request } => {
+            file_core::file_path::resolve_android_file(&request.path, true, true)
+                .map_err(io::Error::other)
+                .and_then(|path| {
+                    serde_json::to_string(&file_core::write_file::write_file_blocking(
+                        request, path,
+                    ))
+                    .map_err(io::Error::other)
+                })
+        }
+        Request::InsertBeforeLine { request } => {
+            insert_line(request, file_core::contract::InsertFilePosition::Before)
+        }
+        Request::InsertAfterLine { request } => {
+            insert_line(request, file_core::contract::InsertFilePosition::After)
+        }
         Request::CreateSharedFile { path, data_base64 } => create_shared_file(&path, &data_base64),
         Request::Shell {
             command,

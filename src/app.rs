@@ -450,6 +450,16 @@ fn presentation_for_update(update: RequestUpdate) -> RequestPresentation {
             next_start_line,
             eof,
         ),
+        RequestUpdate::InspectFileResponded { summary, error } => RequestPresentation {
+            state: if error.is_some() {
+                RequestState::Failed
+            } else {
+                RequestState::Completed
+            },
+            status_text: summary,
+            detail_text: error,
+            pid: None,
+        },
         RequestUpdate::ReceiveFileResponded { size, error } => RequestPresentation {
             state: if error.is_some() {
                 RequestState::Failed
@@ -632,6 +642,7 @@ fn apply_request_event(requests: &mut Vec<RequestEntry>, event: UiEvent) {
                         | RequestUpdate::GetInstructionsCompleted
                         | RequestUpdate::LaunchProcessResponded { .. }
                         | RequestUpdate::ReadFileResponded { .. }
+                        | RequestUpdate::InspectFileResponded { .. }
                         | RequestUpdate::ReceiveFileResponded { .. }
                         | RequestUpdate::ReadBinaryFileResponded { .. }
                         | RequestUpdate::WriteFileResponded { .. }
@@ -715,6 +726,13 @@ fn request_tool_name(request: &RequestData) -> &'static str {
         RequestData::LaunchProcess { .. } => "launch_process",
         RequestData::ReadFile { .. } => "read_file",
         RequestData::ReadBinaryFile { .. } => "read_binary_file",
+        RequestData::InspectFile { directory, .. } => {
+            if *directory {
+                "list_directory"
+            } else {
+                "file_info"
+            }
+        }
         RequestData::ReceiveFile { .. } => "receive_file",
         RequestData::WriteFile { .. } => "write_file",
         RequestData::InsertFile { position, .. } => match position {
@@ -747,6 +765,7 @@ fn request_summary(request: &RequestEntry) -> String {
             start_line,
             end_line,
         } => format!("{path} · requested lines {start_line}–{end_line}"),
+        RequestData::InspectFile { path, .. } => path.clone(),
         RequestData::ReceiveFile { destination } => destination.clone(),
         RequestData::ReadBinaryFile { path, max_bytes } => max_bytes.map_or_else(
             || format!("{path} · server limit 100 MB"),

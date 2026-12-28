@@ -1996,7 +1996,7 @@ fn ping_works_over_mcp_duplex_transport() {
         assert_eq!(transmitted_instructions, BOOTSTRAP_INSTRUCTIONS);
         // 1. Tool discovery through tools/list
         let tools = client.list_all_tools().await.expect("Failed to list tools");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         let tool = tools
             .iter()
             .find(|t| t.name == "ping")
@@ -3848,7 +3848,7 @@ fn launch_process_integration_test_over_duplex() {
 
         // 1. Tool discovery integration test
         let tools = client.list_all_tools().await.expect("Failed to list tools");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
 
         let launch_tool = tools
             .iter()
@@ -4480,7 +4480,7 @@ fn write_file_integration_test_over_duplex() {
         use rmcp::ServiceExt;
         let mut client = ().serve(client_transport).await.expect("serve client");
         let tools = client.list_all_tools().await.expect("list tools");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         let tool = tools
             .iter()
             .find(|tool| tool.name == "write_file")
@@ -4719,7 +4719,7 @@ fn read_binary_file_integration_returns_native_content_over_duplex() {
         use rmcp::ServiceExt;
         let mut client = ().serve(client_transport).await.expect("serve client");
         let tools = client.list_all_tools().await.expect("list tools");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         let tool = tools
             .iter()
             .find(|tool| tool.name == "read_binary_file")
@@ -5007,7 +5007,7 @@ fn read_file_integration_test_over_duplex() {
         use rmcp::ServiceExt;
         let mut client = ().serve(client_transport).await.expect("serve client");
         let tools = client.list_all_tools().await.expect("list tools");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         let tool = tools
             .iter()
             .find(|tool| tool.name == "read_file")
@@ -5869,4 +5869,64 @@ fn get_instructions_returns_composed_generic_and_local_instructions() {
     let suffix = format!("\n\n---\n\n{MACHINE_INSTRUCTIONS_HEADING}\n\n{local}");
     assert!(expected.ends_with(&suffix));
     assert_get_instructions_result(&exchange.call_result, expected.as_ref());
+}
+
+#[test]
+fn file_inspection_tools_return_structured_metadata_over_duplex() {
+    let root = std::env::temp_dir().join(format!(
+        "rcmcp-inspection-integration-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("synthetic.txt");
+    std::fs::write(&path, b"abc").unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let task = tokio::spawn(async move {
+            run_mcp_server_loop(tx, Instant::now(), server_transport).await;
+        });
+        use rmcp::ServiceExt;
+        let mut client = ().serve(client_transport).await.unwrap();
+        let tools = client.list_all_tools().await.unwrap();
+        assert_eq!(tools.len(), 11);
+        for name in ["list_directory", "file_info"] {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(
+                tool.annotations.as_ref().unwrap().read_only_hint,
+                Some(true)
+            );
+            let mut params = rmcp::model::CallToolRequestParams::new(name);
+            params.arguments = Some(if name == "list_directory" {
+                serde_json::json!({"path":root,"limit":1})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            } else {
+                serde_json::json!({"path":path})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            });
+            let result = client.call_tool(params).await.unwrap();
+            assert_eq!(result.is_error, Some(false));
+            let value = result.structured_content.unwrap();
+            if name == "list_directory" {
+                assert_eq!(value["entries"][0]["name"], "synthetic.txt");
+                assert_eq!(value["entries"][0]["size"], 3);
+                assert_eq!(value["truncated"], false);
+            } else {
+                assert_eq!(value["kind"], "file");
+                assert_eq!(value["size"], 3);
+            }
+        }
+        client.close().await.unwrap();
+        task.await.unwrap();
+    });
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&root).unwrap();
 }

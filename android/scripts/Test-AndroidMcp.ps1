@@ -1,4 +1,4 @@
-param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell,[switch]$ExpectParity)
+param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell,[switch]$ExpectParity,[switch]$ExpectLineFiles,[switch]$ExpectMaxLineFiles,[switch]$SkipParityProcessTests,[switch]$ExpectSymlinkCheck)
 $ErrorActionPreference='Stop'
 $adb=(Get-Command adb).Source
 $adbArgs=@(); if($Serial){$adbArgs=@('-s',$Serial)}
@@ -12,7 +12,7 @@ function Invoke-Mcp([hashtable]$message,[string]$session) {
     $http+="Content-Length: $([Text.Encoding]::UTF8.GetByteCount($body))`r`n`r`n$body"
     $psi=[Diagnostics.ProcessStartInfo]::new($adb)
     foreach($arg in ($adbArgs + @('shell','-T','run-as',$package,'toybox','nc','-U','-q','15','-W','15',$path))) { $psi.ArgumentList.Add($arg) }
-    $psi.RedirectStandardInput=$true; $psi.RedirectStandardOutput=$true
+    $psi.RedirectStandardInput=$true; $psi.RedirectStandardOutput=$true; $psi.StandardOutputEncoding=[Text.Encoding]::UTF8
     $psi.RedirectStandardError=$true; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
     $p=[Diagnostics.Process]::Start($psi)
     $output=$p.StandardOutput.ReadToEndAsync()
@@ -37,6 +37,7 @@ Invoke-Mcp @{jsonrpc='2.0';method='notifications/initialized'} $session | Out-Nu
 $tools=(Read-Result (Invoke-Mcp @{jsonrpc='2.0';id=2;method='tools/list'} $session)).result.tools
 $expected=@('create_shared_file','device_info','get_instructions','helper_status','input_text','key','launch_app','list_packages','list_shared_files','ping','read_shared_file','receive_file','screenshot','shell','swipe','tap')
 if($ExpectParity){$expected += @('launch_process','process_status','read_binary_file','stop_process');$expected=$expected|Sort-Object}
+if($ExpectLineFiles){$expected += @('read_file','write_file','insert_before_line','insert_after_line','list_directory','file_info');$expected=$expected|Sort-Object}
 if(Compare-Object ($tools.name|Sort-Object) $expected){throw 'Unexpected exposed tool list'}
 Write-Output 'PASS: exact MCP tool allowlist'
 function Invoke-Tool($name,$arguments) {
@@ -86,7 +87,7 @@ if ($ExpectShell) {
     Write-Output 'PASS: shell denied without explicit opt-in'
 }
 
-if($ExpectParity -and $ExpectHelper -and $ExpectShell) {
+if($ExpectParity -and $ExpectHelper -and $ExpectShell -and !$SkipParityProcessTests) {
     function Start-TestProcess($argsList,[bool]$detached=$true,$timeout=10000,$action='stop') {
         $p=Invoke-Tool 'launch_process' @{process_name='/system/bin/sh'; arguments=$argsList; environment=@{inherit=$true;variables=@{}};detached=$detached;timeout_ms=$timeout;timeout_action=$action;max_output_bytes=16384}
         if($p.isError){throw "Process failed: $($p.content[0].text)"}
@@ -112,4 +113,82 @@ if($ExpectParity -and $ExpectHelper -and $ExpectShell) {
     $state=(Invoke-Tool 'process_status' @{pid=$detached.pid}).content[0].text | ConvertFrom-Json
     if($state.status -ne 'completed' -or $state.stdout -ne 'detached'){throw 'Timeout-detached process did not complete'}
     Write-Output 'PASS: synchronous process, timeout detach'
+}
+if($ExpectLineFiles -and $ExpectHelper -and $ExpectShell) {
+    $dir="/sdcard/Download/rcmcp-line-test-$([guid]::NewGuid().ToString('N'))"
+    $fixturePath="$dir/fixture.txt"
+    $newPath="$fixturePath-new"
+    $original="first"+[char]13+[char]10+"caf$([char]0xe9)"+[char]13+[char]10+"last"
+    $bytes=[Text.Encoding]::UTF8.GetBytes($original)
+    $mkdir=Invoke-Tool 'shell' @{command="mkdir '$dir'";timeout_ms=1000}
+    if($mkdir.isError -or $mkdir.content[0].text -notmatch 'Exit code: 0'){throw 'Synthetic directory creation failed'}
+    try {
+        $result=Invoke-Tool 'create_shared_file' @{path=$fixturePath;data_base64=[Convert]::ToBase64String($bytes)}
+        if($result.isError){throw 'Synthetic file create failed'}
+        $read=(Invoke-Tool 'read_file' @{path=$fixturePath;start_line=1;end_line=3}).structuredContent
+        if($read.text -ne ("1: first"+[char]10+"2: caf$([char]0xe9)"+[char]10+"3: last")){throw ("UTF-8/CRLF synthetic read mismatch: "+($read|ConvertTo-Json -Compress -Depth 5))}
+        $wrong=(Invoke-Tool 'write_file' @{path=$fixturePath;start_line=2;end_line=2;expected_text='wrong';text='bad';create_if_missing=$false}).structuredContent
+        if($wrong.status -ne 'content_mismatch'){throw 'Optimistic guard failed'}
+        $new=(Invoke-Tool 'insert_before_line' @{path=$fixturePath;line=2;expected_anchor_text="caf$([char]0xe9)";text='inserted'}).structuredContent
+        if($new.status -ne 'completed'){throw 'Before insertion failed'}
+        $new=(Invoke-Tool 'insert_after_line' @{path=$fixturePath;line=3;expected_anchor_text="caf$([char]0xe9)";text='after'}).structuredContent
+        if($new.status -ne 'completed'){throw 'After insertion failed'}
+        $text='X'*20000
+        $new=(Invoke-Tool 'write_file' @{path=$fixturePath;start_line=2;end_line=2;expected_text='inserted';text=$text;create_if_missing=$false}).structuredContent
+        if($new.status -ne 'completed'){throw "Large PFD write failed: $($new.status)"}
+        $read=Invoke-Tool 'read_binary_file' @{path=$fixturePath}
+        $actual=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($read.content[1].resource.blob))
+        $expected="first"+[char]13+[char]10+$text+[char]13+[char]10+"caf$([char]0xe9)"+[char]13+[char]10+"after"+[char]13+[char]10+"last"
+        # The existing shared algorithm inherits the anchor/selected line terminator.
+        if($actual -ne $expected){throw 'Exact edited byte content mismatch'}
+        $info=(Invoke-Tool 'file_info' @{path=$fixturePath}).structuredContent
+        if($info.kind -ne 'file' -or $info.size -ne [Text.Encoding]::UTF8.GetByteCount($actual)){throw 'File info mismatch'}
+        $directory=(Invoke-Tool 'list_directory' @{path=$dir;limit=500}).structuredContent
+        if(!$directory.entries -or !($directory.entries.name -contains (Split-Path -Leaf $fixturePath))){throw 'Directory listing did not find fixture'}
+        $bad=Invoke-Tool 'write_file' @{path='/sdcard/Android/data/rcmcp-forbidden.txt';start_line=1;end_line=1;expected_text='';text='forbidden';create_if_missing=$true}
+        if(!$bad.isError){throw 'Private storage path accepted'}
+        $created=(Invoke-Tool 'write_file' @{path=$newPath;start_line=1;end_line=1;expected_text='';text='new';create_if_missing=$true}).structuredContent
+        if($created.status -ne 'created'){throw "Exclusive file creation failed: $($created.status)"}
+        $overwrite=(Invoke-Tool 'write_file' @{path=$newPath;start_line=1;end_line=1;expected_text='';text='overwrite';create_if_missing=$true}).structuredContent
+        if($overwrite.status -ne 'content_mismatch'){throw 'Create must not overwrite existing content'}
+        Write-Output 'PASS: shared exact reads/inserts/replacement, large PFD, native bytes, metadata, exclusive create and private path rejection'
+    } finally {
+        Invoke-Tool 'shell' @{command="rm -f '$fixturePath' '$newPath'; rmdir '$dir'";timeout_ms=1000}|Out-Null
+    }
+}
+if($ExpectMaxLineFiles -and $ExpectLineFiles -and $ExpectHelper -and $ExpectShell) {
+    $maxPath="/sdcard/Download/rcmcp-max-line-$([guid]::NewGuid().ToString('N')).txt"
+    # Two maximum allowed UTF-8 fields, ~512 KiB request before JSON framing.
+    $first=([string][char]0xe9)*131072
+    $replacement=([string][char]0x3b2)*131072
+    try {
+        $created=(Invoke-Tool 'write_file' @{path=$maxPath;start_line=1;end_line=1;expected_text='';text=$first;create_if_missing=$true}).structuredContent
+        if($created.status -ne 'created' -or $created.inserted_bytes -ne 262144){throw "Max 256KiB create failed: $($created.status)"}
+        $edit=(Invoke-Tool 'write_file' @{path=$maxPath;start_line=1;end_line=1;expected_text=$first;text=$replacement;create_if_missing=$false}).structuredContent
+        if($edit.status -ne 'completed' -or $edit.inserted_bytes -ne 262144){throw "Max PFD compare/replace failed: $($edit.status)"}
+        $binary=Invoke-Tool 'read_binary_file' @{path=$maxPath;max_bytes=262144}
+        if($binary.isError -or $binary.content[1].resource.blob -ne [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($replacement))){throw 'Max-size native resource bytes mismatch'}
+        Write-Output 'PASS: 256 KiB create and 256 KiB exact compare + 256 KiB replacement in one PFD request; native resource byte-for-byte'
+    } finally {
+        Invoke-Tool 'shell' @{command="rm -f '$maxPath'";timeout_ms=1000}|Out-Null
+    }
+}
+if($ExpectSymlinkCheck -and $ExpectLineFiles -and $ExpectHelper -and $ExpectShell) {
+    $tag="rcmcp-symlink-test-$([guid]::NewGuid().ToString('N'))"
+    $target="/data/local/tmp/$tag"
+    $link="/data/local/tmp/remote-control-mcp-uploads/$tag"
+    try {
+        $stage=Invoke-Tool 'shell' @{command="umask 077; printf synthetic > '$target'; mkdir -p /data/local/tmp/remote-control-mcp-uploads; ln -s '$target' '$link'";timeout_ms=1000}
+        if($stage.content[0].text -match 'Exit code: 0') {
+            foreach($operation in 'read_file','read_binary_file','file_info'){
+                $params=@{path=$link}
+                if($operation -eq 'read_file'){$params.start_line=1;$params.end_line=1}
+                $result=Invoke-Tool $operation $params
+                if(!$result.isError){throw "$operation accepted out-of-scope symbolic link"}
+            }
+            Write-Output 'PASS: staged-path symlink escaping permitted roots rejected by all file read/metadata tools'
+        } else { Write-Output 'SKIP: Android denied creation of synthetic symlink' }
+    } finally {
+        Invoke-Tool 'shell' @{command="rm -f '$link' '$target'";timeout_ms=1000}|Out-Null
+    }
 }

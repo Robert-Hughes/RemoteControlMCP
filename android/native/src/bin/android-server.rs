@@ -188,6 +188,12 @@ mod android {
                         Request::LaunchProcess { .. }
                             | Request::ProcessStatus { .. }
                             | Request::StopProcess { .. }
+                            | Request::ListDirectory { .. }
+                            | Request::FileInfo { .. }
+                            | Request::ReadFile { .. }
+                            | Request::WriteFile { .. }
+                            | Request::InsertBeforeLine { .. }
+                            | Request::InsertAfterLine { .. }
                     ) {
                         let Ok(value) = serde_json::from_str::<serde_json::Value>(&r.text) else {
                             return CallToolResult::error(vec![ContentBlock::text(
@@ -365,6 +371,110 @@ mod android {
             })
         }
         #[tool(
+            description = "List up to 500 immediate entries in a directory, including name, type, size and modification time. Android shared storage only.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<remote_control_android::file_core::inspect::DirectoryList>(),
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn list_directory(
+            &self,
+            Parameters(p): Parameters<
+                remote_control_android::file_core::inspect::ListDirectoryRequest,
+            >,
+        ) -> CallToolResult {
+            self.execute(Request::ListDirectory { request: p })
+        }
+        #[tool(
+            description = "Get type, size and modification time of a file or directory within supported Android shared storage, staged uploads or managed job logs.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<remote_control_android::file_core::inspect::FileInfo>(),
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn file_info(
+            &self,
+            Parameters(p): Parameters<remote_control_android::file_core::inspect::FileInfoRequest>,
+        ) -> CallToolResult {
+            self.execute(Request::FileInfo { request: p })
+        }
+        #[tool(
+            description = "Read a regular text file as numbered logical lines, with a 1-based inclusive range of at most 500 lines. Supports shared storage, staged files and managed job logs.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<remote_control_android::file_core::contract::ReadFileResult>(),
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
+        async fn read_file(
+            &self,
+            Parameters(p): Parameters<remote_control_android::file_core::contract::ReadFileRequest>,
+        ) -> CallToolResult {
+            self.execute(Request::ReadFile { request: p })
+        }
+        #[tool(
+            description = "Replace the exact 1-based inclusive line range with new UTF-8 text only if its current unnumbered content equals expected_text. Explicit creation requires range 1-1 and empty expected_text. Android shared storage only.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<remote_control_android::file_core::contract::WriteFileResult>(),
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
+        async fn write_file(
+            &self,
+            Parameters(p): Parameters<
+                remote_control_android::file_core::contract::WriteFileRequest,
+            >,
+        ) -> CallToolResult {
+            self.execute(Request::WriteFile { request: p })
+        }
+        #[tool(
+            description = "Insert non-empty UTF-8 text before an existing line only when expected_anchor_text matches the current unnumbered line. Android shared storage only.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<remote_control_android::file_core::contract::InsertFileResult>(),
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
+        async fn insert_before_line(
+            &self,
+            Parameters(p): Parameters<
+                remote_control_android::file_core::contract::InsertFileRequest,
+            >,
+        ) -> CallToolResult {
+            self.execute(Request::InsertBeforeLine { request: p })
+        }
+        #[tool(
+            description = "Insert non-empty UTF-8 text after an existing line only when expected_anchor_text matches the current unnumbered line. Android shared storage only.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<remote_control_android::file_core::contract::InsertFileResult>(),
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
+        async fn insert_after_line(
+            &self,
+            Parameters(p): Parameters<
+                remote_control_android::file_core::contract::InsertFileRequest,
+            >,
+        ) -> CallToolResult {
+            self.execute(Request::InsertAfterLine { request: p })
+        }
+        #[tool(
             description = "Create a new regular file in an existing Android shared-storage directory from base64 data (up to 8192 decoded bytes). Refuses overwrite; Android/data and Android/obb excluded.",
             annotations(
                 read_only_hint = false,
@@ -449,7 +559,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key, input_text, screenshot, list_packages, launch_app and shared-storage file tools operate via the authenticated shell helper. The shell tool runs short commands as shell UID. launch_process instead starts an executable with literal arguments (choose /system/bin/sh explicitly for shell syntax), supports detached jobs whose output files persist, and process_status/stop_process manage jobs within the active session. Both run as shell UID while the session/helper are active. receive_file downloads a supplied ChatGPT file into the dedicated shell staging directory; read_binary_file returns native MCP image/resource output for shared-storage files up to 10 MiB. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key, input_text, screenshot, list_packages, launch_app and file tools operate via the authenticated shell helper. Use read_file for 1-based numbered text, write_file for guarded exact-range replacement or explicit new file creation, insert_before_line and insert_after_line for guarded insertion, list_directory and file_info for metadata. Mutations are limited to Android shared storage. read_shared_file remains the chunked compatibility tool. The shell tool runs short commands as shell UID. launch_process instead starts an executable with literal arguments (choose /system/bin/sh explicitly for shell syntax), supports detached jobs whose output files persist, and process_status/stop_process manage jobs within the active session. Both run as shell UID while the session/helper are active. receive_file downloads a supplied ChatGPT file into the dedicated shell staging directory; read_binary_file returns native MCP image/resource output for shared-storage files up to 10 MiB. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
             )])
         }
         #[tool(
@@ -590,6 +700,12 @@ mod android {
                 "input_text" => "input_text",
                 "list_shared_files" => "list_shared_files",
                 "read_shared_file" => "read_shared_file",
+                "list_directory" => "list_directory",
+                "file_info" => "file_info",
+                "read_file" => "read_file",
+                "write_file" => "write_file",
+                "insert_before_line" => "insert_before_line",
+                "insert_after_line" => "insert_after_line",
                 "read_binary_file" => "read_binary_file",
                 "create_shared_file" => "create_shared_file",
                 "receive_file" => "receive_file",

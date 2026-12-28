@@ -1,4 +1,8 @@
 pub use crate::binary_content::ReadBinaryFileContentKind;
+pub use crate::file_core::contract::{
+    InsertFilePosition, InsertFileRequest, InsertFileResult, InsertFileStatus, ReadFileRequest,
+    ReadFileResult, ReadFileStatus, WriteFileRequest, WriteFileResult, WriteFileStatus,
+};
 #[cfg(test)]
 pub use crate::process_contract::EnvironmentConfig;
 pub use crate::process_contract::{
@@ -23,7 +27,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::protocol::BOOTSTRAP_INSTRUCTIONS;
 use crate::usage_log::UsageLog;
 
-mod file_path;
+pub(crate) use crate::file_core::file_path;
 mod insert_file;
 mod launch_process;
 mod ping;
@@ -130,18 +134,6 @@ struct GetInstructionsRequest {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ReadFileStatus {
-    Completed,
-    Truncated,
-    NotFound,
-    AccessDenied,
-    NotAFile,
-    ReadFailed,
-    LineTooLong,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
 pub enum ReadBinaryFileStatus {
     Completed,
     NotFound,
@@ -149,106 +141,6 @@ pub enum ReadBinaryFileStatus {
     NotAFile,
     TooLarge,
     ReadFailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum WriteFileStatus {
-    Completed,
-    Created,
-    NotFound,
-    ParentNotFound,
-    ParentNotADirectory,
-    AccessDenied,
-    NotAFile,
-    RangeOutOfBounds,
-    ContentMismatch,
-    ReadFailed,
-    WriteFailed,
-    ReplaceFailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum InsertFileStatus {
-    Completed,
-    NotFound,
-    AccessDenied,
-    NotAFile,
-    RangeOutOfBounds,
-    ContentMismatch,
-    ReadFailed,
-    WriteFailed,
-    ReplaceFailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InsertFilePosition {
-    Before,
-    After,
-}
-
-fn positive_integer_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "integer", "minimum": 1 })
-}
-
-fn nullable_positive_integer_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "anyOf": [
-            { "type": "integer", "minimum": 1 },
-            { "type": "null" }
-        ]
-    })
-}
-
-fn nonnegative_integer_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "integer", "minimum": 0 })
-}
-
-fn nonempty_string_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string", "minLength": 1 })
-}
-
-fn nullable_nonnegative_integer_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "anyOf": [
-            { "type": "integer", "minimum": 0 },
-            { "type": "null" }
-        ]
-    })
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ReadFileRequest {
-    /// Absolute path, or a path relative to the host temporary directory. The path is literal.
-    pub path: String,
-    /// First line to return, using 1-based numbering.
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub start_line: u64,
-    /// Last line to return, inclusive. The requested range may contain at most 500 lines.
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub end_line: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ReadFileResult {
-    pub status: ReadFileStatus,
-    pub error: Option<String>,
-    pub path: String,
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub requested_start_line: u64,
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub requested_end_line: u64,
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub actual_start_line: Option<u64>,
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub actual_end_line: Option<u64>,
-    /// Selected logical lines in `<line_number>: <content>` form. Number prefixes are not file content.
-    pub text: String,
-    pub eof: Option<bool>,
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub next_start_line: Option<u64>,
-    pub lossy_utf8: bool,
 }
 
 fn binary_max_bytes_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -277,89 +169,6 @@ pub struct ReadBinaryFileResult {
     pub content_kind: Option<ReadBinaryFileContentKind>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WriteFileRequest {
-    /// Absolute path, or a path relative to the host temporary directory. The path is literal.
-    pub path: String,
-    /// First existing line to replace, using 1-based numbering.
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub start_line: u64,
-    /// Last existing line to replace, inclusive. The selected range may contain at most 500 lines.
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub end_line: u64,
-    /// Exact unnumbered logical content expected in the selected range, with lines joined by LF. The edit is rejected if it differs. Do not include read_file's `<line_number>: ` prefixes.
-    pub expected_text: String,
-    /// UTF-8 replacement text, limited to 256 KiB when encoded. An empty value deletes the selected range.
-    pub text: String,
-    /// Whether a missing file may be created. Creation requires range 1-1 and empty expected_text.
-    pub create_if_missing: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WriteFileResult {
-    pub status: WriteFileStatus,
-    pub error: Option<String>,
-    pub path: String,
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub requested_start_line: u64,
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub requested_end_line: u64,
-    #[schemars(schema_with = "nullable_nonnegative_integer_schema")]
-    pub replaced_line_count: Option<u64>,
-    #[schemars(schema_with = "nonnegative_integer_schema")]
-    pub inserted_bytes: u64,
-    /// First line in the bounded numbered post-edit excerpt; null when unavailable or no lines remain.
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub post_edit_start_line: Option<u64>,
-    /// Last line in the bounded numbered post-edit excerpt; null when unavailable or no lines remain.
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub post_edit_end_line: Option<u64>,
-    /// One bounded post-edit representation in `<line_number>: <content>` form. Prefixes are not file content.
-    pub post_edit_text: String,
-    /// Whether the post-edit excerpt omitted a complete line because of its 16 KiB byte limit.
-    pub post_edit_truncated: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InsertFileRequest {
-    /// Absolute path, or a path relative to the host temporary directory. The path is literal.
-    pub path: String,
-    /// Existing 1-based line used as the insertion anchor.
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub line: u64,
-    /// Exact unnumbered logical content expected on the anchor line. The insertion is rejected if it differs. Do not include read_file's `<line_number>: ` prefix or a line terminator.
-    pub expected_anchor_text: String,
-    /// Non-empty UTF-8 text to insert, limited to 256 KiB when encoded. Line-number prefixes returned by read_file must not be included.
-    #[schemars(schema_with = "nonempty_string_schema")]
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InsertFileResult {
-    /// Completed on success; otherwise identifies the runtime failure category.
-    pub status: InsertFileStatus,
-    /// Filesystem or operating-system detail for a runtime failure; null on success.
-    pub error: Option<String>,
-    /// Resolved absolute request path.
-    pub path: String,
-    /// Original validated 1-based insertion anchor.
-    #[schemars(schema_with = "positive_integer_schema")]
-    pub requested_line: u64,
-    /// UTF-8 byte length supplied in text on success; zero on failure. Synthesized separators are excluded.
-    #[schemars(schema_with = "nonnegative_integer_schema")]
-    pub inserted_bytes: u64,
-    /// First line in the bounded numbered post-edit excerpt; null when unavailable or no lines remain.
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub post_edit_start_line: Option<u64>,
-    /// Last line in the bounded numbered post-edit excerpt; null when unavailable or no lines remain.
-    #[schemars(schema_with = "nullable_positive_integer_schema")]
-    pub post_edit_end_line: Option<u64>,
-    /// One bounded post-edit representation in `<line_number>: <content>` form. Prefixes are not file content.
-    pub post_edit_text: String,
-    /// Whether the post-edit excerpt omitted a complete line because of its 16 KiB byte limit.
-    pub post_edit_truncated: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(pub(crate) u64);
 
@@ -384,6 +193,10 @@ pub enum RequestData {
         path: String,
         start_line: u64,
         end_line: u64,
+    },
+    InspectFile {
+        path: String,
+        directory: bool,
     },
     ReceiveFile {
         destination: String,
@@ -436,6 +249,10 @@ pub enum RequestUpdate {
         next_start_line: Option<u64>,
         eof: Option<bool>,
         text: String,
+    },
+    InspectFileResponded {
+        summary: String,
+        error: Option<String>,
     },
     ReceiveFileResponded {
         size: Option<u64>,
@@ -1045,6 +862,133 @@ impl McpServer {
         params: rmcp::handler::server::wrapper::Parameters<rmcp::model::JsonObject>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
         self.read_file_impl(params).await
+    }
+
+    #[tool(
+        description = "List up to 500 immediate entries in a directory, including name, type, size and modification time.",
+        output_schema = rmcp::handler::server::tool::schema_for_output::<crate::file_core::inspect::DirectoryList>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn list_directory(
+        &self,
+        params: rmcp::handler::server::wrapper::Parameters<
+            crate::file_core::inspect::ListDirectoryRequest,
+        >,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let p = params.0;
+        let id = self.start_request(RequestData::InspectFile {
+            path: p.path.clone(),
+            directory: true,
+        });
+        self.run_request_with_timeout(
+            id,
+            "list_directory",
+            RequestTimeoutOutcome::ReadFileMayContinue,
+            async {
+                let result = tokio::task::spawn_blocking(move || {
+                    let path = file_path::validate_file_path(&p.path)?;
+                    crate::file_core::inspect::list_directory(&path, p.limit)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|v| v);
+                match result {
+                    Ok(value) => {
+                        let summary = format!("Listed {} entries.", value.entries.len());
+                        self.finish_structured_request(
+                            id,
+                            summary.clone(),
+                            &value,
+                            false,
+                            RequestUpdate::InspectFileResponded {
+                                summary,
+                                error: None,
+                            },
+                        )
+                    }
+                    Err(error) => self.finish_structured_request(
+                        id,
+                        error.clone(),
+                        &serde_json::json!({"error":error}),
+                        true,
+                        RequestUpdate::InspectFileResponded {
+                            summary: "Directory listing failed".into(),
+                            error: Some(error),
+                        },
+                    ),
+                }
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Get the type, size and modification time of a file or directory, without following a final symbolic link.",
+        output_schema = rmcp::handler::server::tool::schema_for_output::<crate::file_core::inspect::FileInfo>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn file_info(
+        &self,
+        params: rmcp::handler::server::wrapper::Parameters<
+            crate::file_core::inspect::FileInfoRequest,
+        >,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let p = params.0;
+        let id = self.start_request(RequestData::InspectFile {
+            path: p.path.clone(),
+            directory: false,
+        });
+        self.run_request_with_timeout(
+            id,
+            "file_info",
+            RequestTimeoutOutcome::ReadFileMayContinue,
+            async {
+                let result = tokio::task::spawn_blocking(move || {
+                    let path = file_path::validate_file_path(&p.path)?;
+                    crate::file_core::inspect::file_info(&path).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|v| v);
+                match result {
+                    Ok(value) => {
+                        let summary = format!("Inspected {} ({}).", value.name, value.kind);
+                        self.finish_structured_request(
+                            id,
+                            summary.clone(),
+                            &value,
+                            false,
+                            RequestUpdate::InspectFileResponded {
+                                summary,
+                                error: None,
+                            },
+                        )
+                    }
+                    Err(error) => self.finish_structured_request(
+                        id,
+                        error.clone(),
+                        &serde_json::json!({"error":error}),
+                        true,
+                        RequestUpdate::InspectFileResponded {
+                            summary: "File inspection failed".into(),
+                            error: Some(error),
+                        },
+                    ),
+                }
+            },
+        )
+        .await
     }
 
     #[tool(

@@ -92,7 +92,7 @@ pub(crate) fn open_regular_file_with_metadata(
 
     // The pathname check gives useful early classification, while metadata from
     // the opened handle prevents reading a different non-file swapped in before open.
-    let file = std::fs::File::open(path).map_err(io_open_error)?;
+    let file = open_read_file(path).map_err(io_open_error)?;
     let metadata = opened_metadata(&file).map_err(io_open_error)?;
     if !metadata.is_file() {
         return Err(not_a_file("The opened path is not a regular file"));
@@ -101,11 +101,7 @@ pub(crate) fn open_regular_file_with_metadata(
     Ok((file, metadata))
 }
 
-pub(crate) fn validate_line_file_path(
-    path: &str,
-    start_line: u64,
-    end_line: u64,
-) -> Result<PathBuf, String> {
+pub fn validate_line_range(start_line: u64, end_line: u64) -> Result<(), String> {
     if start_line == 0 {
         return Err("start_line must be at least 1".to_string());
     }
@@ -121,5 +117,82 @@ pub(crate) fn validate_line_file_path(
         ));
     }
 
+    Ok(())
+}
+
+pub(crate) fn validate_line_file_path(
+    path: &str,
+    start_line: u64,
+    end_line: u64,
+) -> Result<PathBuf, String> {
+    validate_line_range(start_line, end_line)?;
     validate_file_path(path)
+}
+
+/// Android-specific policy adapter. Unlike the desktop, the line tools may only
+/// read known shared-storage, staged files and job logs; mutations are restricted
+/// to shared storage. Canonical parents stop traversal/alias escapes. Final symlinks
+/// are refused even if the target is allowed, including dangling links.
+#[cfg(target_os = "android")]
+pub fn resolve_android_file(
+    path: &str,
+    edit: bool,
+    allow_missing: bool,
+) -> Result<PathBuf, String> {
+    let allowed = |s: &str| {
+        if edit {
+            crate::valid_shared_path(s)
+        } else {
+            crate::valid_binary_path(s)
+        }
+    };
+    if !allowed(path) {
+        return Err("Path outside supported Android file storage".into());
+    }
+    let given = Path::new(path);
+    let name = given.file_name().ok_or("File name required")?;
+    let parent = given.parent().ok_or("File parent required")?;
+    let canonical = std::fs::canonicalize(parent)
+        .map_err(|e| e.to_string())?
+        .join(name);
+    if !canonical.to_str().is_some_and(allowed) {
+        return Err("Path resolves outside supported Android file storage".into());
+    }
+    match std::fs::symlink_metadata(&canonical) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("Android file tools refuse symbolic links".into())
+        }
+        Ok(_) => Ok(canonical),
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => Ok(canonical),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Revalidate immediately before existing-file mutation.
+pub(crate) fn resolve_edit_target(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "android")]
+    return resolve_android_file(
+        path.to_str()
+            .ok_or_else(|| std::io::Error::other("Non-UTF-8 Android path"))?,
+        true,
+        false,
+    )
+    .map_err(std::io::Error::other);
+    #[cfg(not(target_os = "android"))]
+    std::fs::canonicalize(path)
+}
+
+/// Android opens regular file descriptors without following final symlinks or
+/// blocking on a special file swapped into place; desktop keeps its prior behavior.
+pub(crate) fn open_read_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(target_os = "android")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(not(target_os = "android"))]
+    std::fs::File::open(path)
 }
