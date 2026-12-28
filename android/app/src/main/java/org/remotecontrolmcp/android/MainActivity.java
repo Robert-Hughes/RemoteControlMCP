@@ -12,7 +12,7 @@ import java.io.*;
 public final class MainActivity extends Activity {
     private static final int PICK_KEY = 100;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView status, tunnelConnection, sessionStatus, helperCommand, keyStatus, runningOperation, historyPreview;
+    private TextView sessionStatus, helperCommand, keyStatus, runningOperation, historyPreview;
     private LinearLayout overview, current, history, settingsPage;
     private Button settingsButton;
     private boolean settingsVisible;
@@ -57,12 +57,6 @@ public final class MainActivity extends Activity {
         overview = card(layout,"Session status");
         sessionStatus = label("Disabled",20,0xff536175,true);
         overview.addView(sessionStatus);
-        status = label("",15,0xff242933,false);
-        status.setPadding(0,dp(8),0,dp(6));
-        overview.addView(status);
-        tunnelConnection = label("",15,0xff242933,false);
-        overview.addView(tunnelConnection);
-        overview.addView(label("Local app · separate ADB shell helper · no root",12,0xff536175,false));
         LinearLayout actions = new LinearLayout(this);
         actions.setPadding(0,dp(8),0,0);
         start = action("Start session");
@@ -150,15 +144,11 @@ public final class MainActivity extends Activity {
         });
         handler.post(new Runnable() {
             public void run() {
-                setTextIfChanged(sessionStatus, RemoteService.running ? (RemoteService.shellEnabled ? "Session enabled · shell access" : "Session enabled") : "Disabled");
-
-                sessionStatus.setTextColor(RemoteService.running ? 0xff197044 : 0xff536175);
-                setTextIfChanged(status, RemoteService.running ? RemoteService.status : "Shell helper · Not connected");
+                String connectionStatus=SessionPresentation.describe(RemoteService.running,RemoteService.status,RemoteService.tunnelStatus);
+                setTextIfChanged(sessionStatus,connectionStatus);
+                sessionStatus.setTextColor(SessionPresentation.color(connectionStatus));
                 setTextIfChanged(runningOperation, RemoteService.currentOperation.isEmpty() ? "No active requests" : RemoteService.currentOperation);
                 updateHistory();
-                boolean connected = RemoteService.tunnelStatus.equals("Tunnel runtime ready; control-plane poll verified");
-                setTextIfChanged(tunnelConnection, connected ? "OpenAI tunnel · Connected (poll verified)" : RemoteService.tunnelStatus);
-                tunnelConnection.setTextColor(connected ? 0xff197044 : 0xff536175);
                 boolean waiting = RemoteService.waitingForHelper;
                 setTextIfChanged(helperCommand, !waiting ? "" : "Run this on a PC with authorised ADB access:\n" + "adb shell " + new File(getApplicationInfo().nativeLibraryDir,"libandroid_helper.so").getAbsolutePath());
                 helperCommand.setVisibility(!waiting ? View.GONE : View.VISIBLE);
