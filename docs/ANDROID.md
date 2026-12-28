@@ -136,6 +136,10 @@ After actual connector refresh, all 20 Android tools were externally verified. A
 
 The v0.1.13 physical local MCP integration test passed all 20 tool names, shell UID/exit/deadline checks, foreground and detached process completion, stdout/stderr integrity and exit status, native embedded resource bytes from a job log, managed cancellation, and timeout-detach completion. Test jobs and logs were removed individually. Both debug and unsigned release APKs built, the Windows desktop suite passed 150 tests, and the Android host suite passed five tests; desktop and ARM64 Android Clippy passed with warnings treated as errors.
 
+### Actual external APK deployment verification
+
+28 December 2026: prepared two disposable manifest-only APKs with no code, activities or requested permissions, signed with the same existing SDK debug certificate. Via the refreshed ChatGPT Razr connector only (no ADB transport or phone UI), transferred v1 and v2 using receive_file; both 8,538-byte files matched their independent SHA-256 checks. Verified unique fixture package absent before test, then shell-UID pm install of v1 returned Success and package metadata versionCode 1/versionName 1.0. pm install -r of v2 returned Success and metadata versionCode 2/versionName 2.0. Exact package uninstalled, both specific staged APKs removed, package absence confirmed. Existing app/key/session unaffected. This verifies ordinary forward app installation/update through the full remote fileParams + Binder staging + Android package-manager path.
+
 ## Tunnel provisioning
 
 Use a separately registered OpenAI Secure MCP Tunnel for the Android device; never reuse the desktop tunnel ID/key. The official runtime can be built for GOOS=android GOARCH=arm64 using the NDK and packaged as `android/prebuilt/arm64-v8a/libtunnel_client.so` (ignored generated binary; see the pinned build script below). The desktop application's existing tunnel configuration stays untouched.
