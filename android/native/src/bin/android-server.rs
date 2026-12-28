@@ -113,7 +113,7 @@ mod android {
         }
 
         #[tool(
-            description = "Execute an Android shell-UID command. Requires separate shell opt-in at session start. Timeout 1-30000 ms, bounded stdout and stderr.",
+            description = "Execute an Android shell-UID command. Requires an active session and attached shell helper. Timeout 1-30000 ms, bounded stdout and stderr.",
             annotations(
                 read_only_hint = false,
                 destructive_hint = true,
@@ -138,7 +138,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; An optional shell tool executes commands as shell UID, only when explicitly enabled for this session. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; The shell tool executes commands as shell UID while an enabled session and helper are active. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
             )])
         }
         #[tool(

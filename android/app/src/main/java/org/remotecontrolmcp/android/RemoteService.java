@@ -19,6 +19,7 @@ public final class RemoteService extends Service {
     public static final String START = "start", STOP = "stop";
     static volatile String status = "Disabled", tunnelStatus = "Tunnel disabled", setupCode = "";
     static volatile boolean running = false, shellEnabled = false;
+    static volatile String currentOperation = "";
     private java.lang.Process server, tunnel;
     private final AtomicBoolean stopping = new AtomicBoolean();
     private File session;
@@ -75,6 +76,7 @@ public final class RemoteService extends Service {
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
         startForeground(1, n);
         running = true;
+        currentOperation = "";
         shellEnabled = i.getBooleanExtra("shell",false);
         if (shellEnabled) audit("Owner enabled optional shell commands");
         stopping.set(false);
@@ -121,11 +123,13 @@ public final class RemoteService extends Service {
                     continue;
                 }
                 audit(line);
+                if (line.startsWith("android request: ")) currentOperation=line.substring("android request: ".length());
+                else if (line.startsWith("android request result: ")) currentOperation="";
                 if (line.equals("Android MCP private socket listening")) {
-                    status = "Local MCP ready; start helper via ADB";
+                    status = "Waiting for ADB helper";
                     if (enableTunnel) startTunnel();
                 } else if (line.equals("Android shell helper authenticated")) {
-                    status = "Shell helper authenticated";
+                    status = "Shell helper connected";
                     setupCode = "";
                     new File(session, "helper-secret").delete();
                 } else if (line.equals("Android shell helper disconnected")) {
@@ -321,6 +325,7 @@ public final class RemoteService extends Service {
             if (server != null) server.destroyForcibly();
         }
         running = false;
+        currentOperation = "";
         shellEnabled = false;
         setupCode = "";
         if (session != null) {

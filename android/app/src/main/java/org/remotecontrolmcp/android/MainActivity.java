@@ -11,12 +11,26 @@ import java.io.*;
 
 public final class MainActivity extends Activity {
     private static final int PICK_KEY = 100;
+    // Discover the extracted executable using the installed package path, not this PC's checkout.
+    // PowerShell / POSIX single quotes protect the remote shell expression; the temporary token
+    // flows directly through an on-device pipe, never via CLI arguments or host storage.
+    private static final String HELPER_DISCOVERY = "p=$(pm path org.remotecontrolmcp.android | head -n 1); d=${p#package:}; ";
+    private static final String BOOTSTRAP_COMMAND = "adb shell '"
+            + HELPER_DISCOVERY
+            + "run-as org.remotecontrolmcp.android cat files/session/helper-secret | \"${d%/*}/lib/arm64/libandroid_helper.so\" --detach --allow-shell'";
+    private static final String RELEASE_BOOTSTRAP_COMMAND = "adb shell -t '"
+            + HELPER_DISCOVERY
+            + "stty -echo; \"${d%/*}/lib/arm64/libandroid_helper.so\" --detach --allow-shell; stty echo'";
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView status, tunnelConnection, sessionStatus, secret, keyStatus;
-    private CheckBox tunnel, shellAccess;
-    private Button start, stop, importKey, enterKey, forgetKey;
+    private TextView status, tunnelConnection, sessionStatus, secret, keyStatus, runningOperation, historyPreview;
+    private LinearLayout overview, current, history, settingsPage;
+    private Button settingsButton;
+    private boolean settingsVisible;
+    private long lastAuditModified=-1, lastAuditSize=-1;
+
+    private Button start, importKey, enterKey, forgetKey, diagnostic;
     private EditText tunnelId;
-    private boolean codeVisible, wasRunning;
+    private boolean codeVisible, diagnosticRunning;
     private boolean debugBuild;
 
     @Override public void onCreate(Bundle saved) {
@@ -46,8 +60,11 @@ public final class MainActivity extends Activity {
         title.addView(label("Remote Control MCP",23,0xff242933,true));
         title.addView(label("ANDROID",12,0xff536175,true));
         header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        settingsButton = action("Settings");
+        header.addView(settingsButton);
+        settingsButton.setOnClickListener(v -> showSettings(!settingsVisible));
         layout.addView(header);
-        LinearLayout overview = card(layout,"Session status");
+        overview = card(layout,"Session status");
         sessionStatus = label("Disabled",20,0xff536175,true);
         overview.addView(sessionStatus);
         status = label("",15,0xff242933,false);
@@ -59,25 +76,17 @@ public final class MainActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setPadding(0,dp(8),0,0);
         start = action("Start session");
-        stop = action("Stop session");
         actions.addView(start,new LinearLayout.LayoutParams(0,-2,1));
-        actions.addView(stop,new LinearLayout.LayoutParams(0,-2,1));
         overview.addView(actions);
-        shellAccess = new CheckBox(this);
-        shellAccess.setText("Enable ADB-shell commands for this session");
-        shellAccess.setChecked(false);
-        overview.addView(shellAccess);
         secret = label("",14,0xff242933,false);
         secret.setTextIsSelectable(true);
         overview.addView(secret);
 
-        LinearLayout connection = card(layout,"OpenAI tunnel");
-        connection.addView(label("Use a separate Android tunnel and revocable key.",14,0xff536175,false));
-        tunnel = new CheckBox(this);
-        tunnel.setText("Enable remote connection");
-        tunnel.setTextColor(0xff242933);
-        tunnel.setChecked(false);
-        connection.addView(tunnel);
+        settingsPage = column();
+        settingsPage.setVisibility(View.GONE);
+        layout.addView(settingsPage);
+        LinearLayout connection = card(settingsPage,"OpenAI tunnel");
+        connection.addView(label("The configured tunnel starts with the session. Use a separate Android key.",14,0xff536175,false));
         tunnelId = new EditText(this);
         tunnelId.setSingleLine();
         tunnelId.setTextColor(0xff242933);
@@ -95,23 +104,24 @@ public final class MainActivity extends Activity {
         connection.addView(importKey);
         forgetKey = action("Forget key");
         connection.addView(forgetKey);
-        LinearLayout history = card(layout,"History");
-        history.addView(label("Recent tool calls and session events. No request contents or credentials are logged.",14,0xff536175,false));
+        current = card(layout,"Currently running");
+        runningOperation = label("No active requests",15,0xff536175,false);
+        current.addView(runningOperation);
+        history = card(layout,"History");
+        historyPreview = label("No recorded operations",14,0xff242933,false);
+        history.addView(historyPreview);
         Button audit = action("View recent audit");
         history.addView(audit);
         audit.setOnClickListener(v -> showAudit());
+
+        LinearLayout advanced = card(settingsPage,"Advanced");
         if (debugBuild) {
-            Button diagnostic = action("Native runtime diagnostics");
-            history.addView(diagnostic);
+            diagnostic = action("Native runtime diagnostics");
+            advanced.addView(diagnostic);
             diagnostic.setOnClickListener(v -> runNativeDiagnostics(diagnostic));
+            advanced.addView(label("Development build: authorised ADB hosts can extract the stored key. Use a dedicated revocable key.",14,0xff984511,true));
         }
-        LinearLayout safety = card(layout,"Access and security");
-        safety.addView(label("Disabled by default. An enabled session can capture the screen and operate navigation controls through an ADB shell helper. Sessions expire after 24 hours. Stop removes access.",14,0xff536175,false));
-        if (debugBuild) {
-            TextView warning = label("Development build: an authorised ADB host can extract the local tunnel key. Use only a separate, revocable Android credential, never the desktop key.",14,0xff984511,true);
-            warning.setPadding(0,dp(10),0,0);
-            safety.addView(warning);
-        }
+        advanced.addView(label("Start enables the configured connection and ADB shell capabilities (UID 2000, not root). Sessions expire after 24 hours. Stop disconnects the session.",14,0xff536175,false));
         scroll.addView(layout);
         setContentView(scroll);
 
@@ -130,62 +140,98 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).show());
 
         start.setOnClickListener(v -> {
+            if (RemoteService.running) {
+                stopService(new Intent(this, RemoteService.class));
+                return;
+            }
             if (Build.VERSION.SDK_INT >= 33 &&
                     checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 11);
                 return;
             }
-            if (tunnel.isChecked()) {
-                String id = tunnelId.getText().toString().trim();
-                if (!id.matches("[A-Za-z0-9_-]{1,128}") || !new File(getFilesDir(),"tunnel.key").isFile()) {
-                    Toast.makeText(this,"Enter a separate Android tunnel ID and import its key first",Toast.LENGTH_LONG).show();
-                    return;
-                }
-                getSharedPreferences("tunnel", MODE_PRIVATE).edit().putString("id", id).apply();
-                new AlertDialog.Builder(this).setTitle("Enable remote tunnel?")
-                        .setMessage(debugBuild
-                                ? "This development build is debuggable. Authorised ADB hosts can extract its key and potentially reuse it until revoked. Confirm you are using a separate, revocable Android tunnel key, not the desktop key. Stop removes active access; revoke the key at OpenAI to invalidate it."
-                                : "This permits authenticated remote MCP calls during this session. You can stop access from this app or its persistent notification.")
-                        .setPositiveButton(debugBuild ? "Accept risk and start" : "Start", (d,w) -> startSession(true))
-                        .setNegativeButton("Cancel", null).show();
-            } else startSession(false);
+            String id = tunnelId.getText().toString().trim();
+            boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
+            if ((!id.isEmpty() || hasKey) && (!id.matches("[A-Za-z0-9_-]{1,128}") || !hasKey)) {
+                Toast.makeText(this,"Finish configuring the Android tunnel ID and credential first",Toast.LENGTH_LONG).show();
+                return;
+            }
+            getSharedPreferences("tunnel", MODE_PRIVATE).edit().putString("id", id).apply();
+            launchSession(hasKey);
         });
-        stop.setOnClickListener(v -> stopService(new Intent(this, RemoteService.class)));
         handler.post(new Runnable() {
             public void run() {
                 setTextIfChanged(sessionStatus, RemoteService.running ? (RemoteService.shellEnabled ? "Session enabled · shell access" : "Session enabled") : "Disabled");
-                if (RemoteService.running) shellAccess.setChecked(RemoteService.shellEnabled);
-                else if (wasRunning) shellAccess.setChecked(false);
-                wasRunning = RemoteService.running;
+
                 sessionStatus.setTextColor(RemoteService.running ? 0xff197044 : 0xff536175);
                 setTextIfChanged(status, RemoteService.running ? RemoteService.status : "Shell helper · Not connected");
+                setTextIfChanged(runningOperation, RemoteService.currentOperation.isEmpty() ? "No active requests" : RemoteService.currentOperation);
+                updateHistory();
                 boolean connected = RemoteService.tunnelStatus.equals("Tunnel runtime ready; control-plane poll verified");
                 setTextIfChanged(tunnelConnection, connected ? "OpenAI tunnel · Connected (poll verified)" : RemoteService.tunnelStatus);
                 tunnelConnection.setTextColor(connected ? 0xff197044 : 0xff536175);
                 String code = RemoteService.setupCode;
-                setTextIfChanged(secret, code.isEmpty() ? "" : "One-time ADB helper setup code (do not share):\n" + code);
+                setTextIfChanged(secret, code.isEmpty() ? "" : (debugBuild
+                        ? "Run this on a PC with authorised ADB access:\n" + BOOTSTRAP_COMMAND
+                        : "Run this on a PC with authorised ADB access and enter the one-time setup code when prompted:\n" + RELEASE_BOOTSTRAP_COMMAND + "\nCode:\n" + code));
                 secret.setVisibility(code.isEmpty() ? View.GONE : View.VISIBLE);
                 // Avoid copying even the ephemeral setup token into screenshots or recents.
-                if (codeVisible != !code.isEmpty()) {
-                    codeVisible = !code.isEmpty();
+                if (codeVisible != (!debugBuild && !code.isEmpty())) {
+                    codeVisible = !debugBuild && !code.isEmpty();
                     if (!codeVisible) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
                     else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 }
                 boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
                 setTextIfChanged(keyStatus, hasKey ? "Credential stored on this device" : "No Android tunnel credential stored");
-                start.setEnabled(!RemoteService.running);
-                stop.setEnabled(RemoteService.running);
-                tunnel.setEnabled(!RemoteService.running);
-                shellAccess.setEnabled(!RemoteService.running);
-                tunnelId.setEnabled(!RemoteService.running && tunnel.isChecked());
-                enterKey.setEnabled(!RemoteService.running && tunnel.isChecked() && !hasKey);
-                importKey.setEnabled(!RemoteService.running && tunnel.isChecked() && !hasKey);
+                setTextIfChanged(start, RemoteService.running ? "Stop session" : "Start session");
+                if (diagnostic != null) diagnostic.setEnabled(!RemoteService.running && !diagnosticRunning);
+
+                tunnelId.setEnabled(!RemoteService.running);
+                enterKey.setEnabled(!RemoteService.running && !hasKey);
+                importKey.setEnabled(!RemoteService.running && !hasKey);
                 forgetKey.setEnabled(!RemoteService.running && hasKey);
                 handler.postDelayed(this, 500);
             }
         });
     }
 
+    private void showSettings(boolean show) {
+        if (!show && !RemoteService.running) {
+            String id=tunnelId.getText().toString().trim();
+            if (!id.isEmpty() && !id.matches("[A-Za-z0-9_-]{1,128}")) {
+                tunnelId.setError("Invalid tunnel ID");
+                return;
+            }
+            getSharedPreferences("tunnel",MODE_PRIVATE).edit().putString("id",id).apply();
+        }
+        settingsVisible=show;
+        settingsPage.setVisibility(show ? View.VISIBLE : View.GONE);
+        overview.setVisibility(show ? View.GONE : View.VISIBLE);
+        current.setVisibility(show ? View.GONE : View.VISIBLE);
+        history.setVisibility(show ? View.GONE : View.VISIBLE);
+        settingsButton.setText(show ? "Done" : "Settings");
+    }
+
+    @Override public void onBackPressed() {
+        if (settingsVisible) showSettings(false);
+        else super.onBackPressed();
+    }
+
+    private void updateHistory() {
+        if (settingsVisible) return;
+        File audit = new File(getFilesDir(),"audit.log");
+        long size=audit.length(), modified=audit.lastModified();
+        if (size==lastAuditSize && modified==lastAuditModified) return;
+        lastAuditSize=size; lastAuditModified=modified;
+        try (RandomAccessFile file=new RandomAccessFile(audit,"r")) {
+            long start=Math.max(0,size-8192);
+            file.seek(start);
+            byte[] bytes=new byte[(int)(size-start)];
+            file.readFully(bytes);
+            setTextIfChanged(historyPreview,AuditPresentation.formatSummary(new String(bytes,java.nio.charset.StandardCharsets.UTF_8),start>0));
+        } catch (IOException ignored) {
+            setTextIfChanged(historyPreview,"No recorded operations");
+        }
+    }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private LinearLayout column() {
         LinearLayout view = new LinearLayout(this);
@@ -227,6 +273,7 @@ public final class MainActivity extends Activity {
     // validate the runtime from the real app process/SELinux domain.
     private void runNativeDiagnostics(Button button) {
         if (!debugBuild || RemoteService.running) return;
+        diagnosticRunning = true;
         button.setEnabled(false);
         new Thread(() -> {
             String result;
@@ -243,7 +290,8 @@ public final class MainActivity extends Activity {
             catch(IOException ignored) { }
             final String message=result;
             runOnUiThread(() -> {
-                button.setEnabled(true);
+                diagnosticRunning = false;
+                button.setEnabled(!RemoteService.running);
                 if (!isFinishing()) new AlertDialog.Builder(this).setTitle("Native runtime diagnostics")
                         .setMessage(message).setPositiveButton("Close",null).show();
             });
@@ -348,18 +396,11 @@ public final class MainActivity extends Activity {
         picker.addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(picker, PICK_KEY);
     }
-    private void startSession(boolean withTunnel) {
-        if (shellAccess.isChecked()) {
-            new AlertDialog.Builder(this).setTitle("Enable Android shell access?")
-                    .setMessage("This permits approved commands with the Android ADB shell UID (not root). Commands can change device state or cause permanent effects. Only approve commands you understand. Stop cancels the managed session; it cannot undo completed actions or guarantee termination of intentionally daemonised processes. The helper must also be started with shell access enabled.")
-                    .setPositiveButton("Enable shell and start",(d,w) -> launchSession(withTunnel,true))
-                    .setNegativeButton("Cancel",null).show();
-        } else launchSession(withTunnel,false);
-    }
-    private void launchSession(boolean withTunnel, boolean withShell) {
+    private void launchSession(boolean withTunnel) {
+        // Start is the single explicit owner action for the entire configured session.
         startForegroundService(new Intent(this, RemoteService.class).setAction(RemoteService.START)
                 .putExtra("tunnel", withTunnel).putExtra("debugRiskAccepted", withTunnel && debugBuild)
-                .putExtra("shell",withShell));
+                .putExtra("shell",true));
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);

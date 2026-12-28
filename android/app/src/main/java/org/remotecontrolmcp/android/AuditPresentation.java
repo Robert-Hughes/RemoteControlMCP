@@ -29,4 +29,24 @@ final class AuditPresentation {
         }
         return output.length() == 0 ? "No recorded operations" : output.toString();
     }
+    /** Most recent completed calls and lifecycle events, newest first. */
+    static String formatSummary(String raw, boolean truncated) {
+        if (truncated) {
+            int newline=raw.indexOf('\n');
+            raw=newline<0 ? "" : raw.substring(newline+1);
+        }
+        String[] lines=raw.split("\\R");
+        StringBuilder output=new StringBuilder();
+        int count=0;
+        for (int i=lines.length-1;i>=0 && count<8;i--) {
+            String line=lines[i];
+            if (line.contains(" android request: ")) continue;
+            String formatted=formatRecent(line,false);
+            if (formatted.equals("No recorded operations")) continue;
+            if (output.length()>0) output.append("\n\n");
+            output.append(formatted.replace("android request result: ",""));
+            count++;
+        }
+        return output.length()==0 ? "No recorded operations" : output.toString();
+    }
 }

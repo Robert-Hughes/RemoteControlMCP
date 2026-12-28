@@ -7,6 +7,14 @@ $ErrorActionPreference = 'Stop'
 $adb = (Get-Command adb).Source
 $adbArgs = @()
 if ($Serial) { $adbArgs = @('-s', $Serial) }
+else {
+    $devices = @(& $adb devices -l | Where-Object { $_ -match '^\S+\s+device\s' })
+    $razrs = @($devices | Where-Object { $_ -match '\bmodel:motorola_razr_fold\b' })
+    if ($razrs.Count -eq 1) { $selected = $razrs[0] }
+    elseif ($devices.Count -eq 1) { $selected = $devices[0] }
+    else { throw 'No unambiguous authorised Android target. Specify -Serial from adb devices -l.' }
+    $adbArgs = @('-s', ($selected -split '\s+')[0])
+}
 $helper = Join-Path $PSScriptRoot '..\native\target\aarch64-linux-android\release\android-helper'
 if (!(Test-Path -LiteralPath $helper -PathType Leaf)) { throw 'Build the Android APK/native binaries first.' }
 $package = 'org.remotecontrolmcp.android'
@@ -30,7 +38,7 @@ try {
     # Do NOT put the code into adb arguments, a command line, a file, or a log.
     $psi = [Diagnostics.ProcessStartInfo]::new($adb)
     foreach ($arg in ($adbArgs + @('shell','-T',$remote,'--detach'))) { $psi.ArgumentList.Add($arg) }
-    if ($AllowShell) { $psi.ArgumentList.Add("--allow-shell") }
+    $psi.ArgumentList.Add("--allow-shell")
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
