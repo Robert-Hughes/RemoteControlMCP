@@ -13,10 +13,10 @@ public final class MainActivity extends Activity {
     private static final int PICK_KEY = 100;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView status, tunnelConnection, sessionStatus, secret, keyStatus;
-    private CheckBox tunnel;
+    private CheckBox tunnel, shellAccess;
     private Button start, stop, importKey, enterKey, forgetKey;
     private EditText tunnelId;
-    private boolean codeVisible;
+    private boolean codeVisible, wasRunning;
     private boolean debugBuild;
 
     @Override public void onCreate(Bundle saved) {
@@ -63,6 +63,10 @@ public final class MainActivity extends Activity {
         actions.addView(start,new LinearLayout.LayoutParams(0,-2,1));
         actions.addView(stop,new LinearLayout.LayoutParams(0,-2,1));
         overview.addView(actions);
+        shellAccess = new CheckBox(this);
+        shellAccess.setText("Enable ADB-shell commands for this session");
+        shellAccess.setChecked(false);
+        overview.addView(shellAccess);
         secret = label("",14,0xff242933,false);
         secret.setTextIsSelectable(true);
         overview.addView(secret);
@@ -149,7 +153,10 @@ public final class MainActivity extends Activity {
         stop.setOnClickListener(v -> stopService(new Intent(this, RemoteService.class)));
         handler.post(new Runnable() {
             public void run() {
-                setTextIfChanged(sessionStatus, RemoteService.running ? "Session enabled" : "Disabled");
+                setTextIfChanged(sessionStatus, RemoteService.running ? (RemoteService.shellEnabled ? "Session enabled · shell access" : "Session enabled") : "Disabled");
+                if (RemoteService.running) shellAccess.setChecked(RemoteService.shellEnabled);
+                else if (wasRunning) shellAccess.setChecked(false);
+                wasRunning = RemoteService.running;
                 sessionStatus.setTextColor(RemoteService.running ? 0xff197044 : 0xff536175);
                 setTextIfChanged(status, RemoteService.running ? RemoteService.status : "Shell helper · Not connected");
                 boolean connected = RemoteService.tunnelStatus.equals("Tunnel runtime ready; control-plane poll verified");
@@ -169,6 +176,7 @@ public final class MainActivity extends Activity {
                 start.setEnabled(!RemoteService.running);
                 stop.setEnabled(RemoteService.running);
                 tunnel.setEnabled(!RemoteService.running);
+                shellAccess.setEnabled(!RemoteService.running);
                 tunnelId.setEnabled(!RemoteService.running && tunnel.isChecked());
                 enterKey.setEnabled(!RemoteService.running && tunnel.isChecked() && !hasKey);
                 importKey.setEnabled(!RemoteService.running && tunnel.isChecked() && !hasKey);
@@ -341,8 +349,17 @@ public final class MainActivity extends Activity {
         startActivityForResult(picker, PICK_KEY);
     }
     private void startSession(boolean withTunnel) {
+        if (shellAccess.isChecked()) {
+            new AlertDialog.Builder(this).setTitle("Enable Android shell access?")
+                    .setMessage("This permits approved commands with the Android ADB shell UID (not root). Commands can change device state or cause permanent effects. Only approve commands you understand. Stop cancels the managed session; it cannot undo completed actions or guarantee termination of intentionally daemonised processes. The helper must also be started with shell access enabled.")
+                    .setPositiveButton("Enable shell and start",(d,w) -> launchSession(withTunnel,true))
+                    .setNegativeButton("Cancel",null).show();
+        } else launchSession(withTunnel,false);
+    }
+    private void launchSession(boolean withTunnel, boolean withShell) {
         startForegroundService(new Intent(this, RemoteService.class).setAction(RemoteService.START)
-                .putExtra("tunnel", withTunnel).putExtra("debugRiskAccepted", withTunnel && debugBuild));
+                .putExtra("tunnel", withTunnel).putExtra("debugRiskAccepted", withTunnel && debugBuild)
+                .putExtra("shell",withShell));
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class RemoteService extends Service {
     public static final String START = "start", STOP = "stop";
     static volatile String status = "Disabled", tunnelStatus = "Tunnel disabled", setupCode = "";
-    static volatile boolean running = false;
+    static volatile boolean running = false, shellEnabled = false;
     private java.lang.Process server, tunnel;
     private final AtomicBoolean stopping = new AtomicBoolean();
     private File session;
@@ -75,6 +75,8 @@ public final class RemoteService extends Service {
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
         startForeground(1, n);
         running = true;
+        shellEnabled = i.getBooleanExtra("shell",false);
+        if (shellEnabled) audit("Owner enabled optional shell commands");
         stopping.set(false);
         status = "Starting local session";
         tunnelStatus = enableTunnel ? "Tunnel requested" : "Tunnel disabled";
@@ -95,7 +97,9 @@ public final class RemoteService extends Service {
             }
             android.system.Os.chmod(secret.getAbsolutePath(), 0600);
             File binary = new File(getApplicationInfo().nativeLibraryDir, "libandroid_server.so");
-            server = new ProcessBuilder(binary.getAbsolutePath(), session.getAbsolutePath())
+            java.util.ArrayList<String> command = new java.util.ArrayList<>(java.util.Arrays.asList(binary.getAbsolutePath(),session.getAbsolutePath()));
+            if (shellEnabled) command.add("--allow-shell");
+            server = new ProcessBuilder(command)
                     .redirectErrorStream(true).start();
             java.lang.Process active = server;
             new Thread(() -> watchServer(active, enableTunnel), "MCP monitor").start();
@@ -317,6 +321,7 @@ public final class RemoteService extends Service {
             if (server != null) server.destroyForcibly();
         }
         running = false;
+        shellEnabled = false;
         setupCode = "";
         if (session != null) {
             new File(session, "helper-secret").delete();

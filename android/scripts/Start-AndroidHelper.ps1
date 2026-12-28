@@ -1,6 +1,7 @@
 param(
     [string]$Serial,
-    [switch]$DebugReadOnce
+    [switch]$DebugReadOnce,
+    [switch]$AllowShell
 )
 $ErrorActionPreference = 'Stop'
 $adb = (Get-Command adb).Source
@@ -29,6 +30,7 @@ try {
     # Do NOT put the code into adb arguments, a command line, a file, or a log.
     $psi = [Diagnostics.ProcessStartInfo]::new($adb)
     foreach ($arg in ($adbArgs + @('shell','-T',$remote,'--detach'))) { $psi.ArgumentList.Add($arg) }
+    if ($AllowShell) { $psi.ArgumentList.Add("--allow-shell") }
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true

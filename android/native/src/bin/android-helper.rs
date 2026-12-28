@@ -7,6 +7,7 @@ use std::io;
 use std::{
     io::{BufRead, Read},
     net::{SocketAddr, TcpStream},
+    os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -51,7 +52,100 @@ fn run_fixed(program: &str, args: &[&str], limit: usize) -> io::Result<Vec<u8>> 
 }
 
 #[cfg(target_os = "android")]
-fn execute(request: Request) -> Response {
+fn run_shell(command: &str, timeout_ms: u32, socket: &TcpStream) -> io::Result<String> {
+    struct Group(std::process::Child);
+    impl Drop for Group {
+        fn drop(&mut self) {
+            // Kill the supervised process group even when the leader already exited.
+            // This is best effort: deliberately daemonised children can escape a group.
+            unsafe {
+                libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+            }
+            let _ = self.0.wait();
+        }
+    }
+    fn nonblocking(fd: i32) -> io::Result<()> {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    fn drain(reader: &mut impl Read, result: &mut Vec<u8>, truncated: &mut bool) -> io::Result<()> {
+        let mut chunk = [0u8; 8192];
+        // Bound work per iteration, even for a producer continuously flooding stdout.
+        for _ in 0..16 {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(65536usize.saturating_sub(result.len()));
+                    result.extend_from_slice(&chunk[..take]);
+                    *truncated |= take < n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    let child = Command::new("/system/bin/sh")
+        .args(["-c", command])
+        .env_clear()
+        .env("PATH", "/system/bin:/system/xbin")
+        .current_dir("/data/local/tmp")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    let mut group = Group(child);
+    let mut stdout = group.0.stdout.take().unwrap();
+    let mut stderr = group.0.stderr.take().unwrap();
+    nonblocking(stdout.as_raw_fd())?;
+    nonblocking(stderr.as_raw_fd())?;
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut out_truncated = false;
+    let mut err_truncated = false;
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms as u64);
+    let outcome = loop {
+        drain(&mut stdout, &mut out, &mut out_truncated)?;
+        drain(&mut stderr, &mut err, &mut err_truncated)?;
+        if let Some(status) = group.0.try_wait()? {
+            break format!(
+                "Exit code: {}",
+                status.code().map_or("signal".into(), |n| n.to_string())
+            );
+        }
+        let mut pollfd = libc::pollfd {
+            fd: socket.as_raw_fd(),
+            events: libc::POLLIN | libc::POLLRDHUP,
+            revents: 0,
+        };
+        // Shutdown/EOF cancels in-flight commands when the owner stops the app.
+        if unsafe { libc::poll(&mut pollfd, 1, 20) } > 0 {
+            return Err(io::Error::other(
+                "Shell cancelled: session connection closed or unexpected data",
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            break "Timed out; process group terminated".into();
+        }
+    };
+    drop(group);
+    drain(&mut stdout, &mut out, &mut out_truncated)?;
+    drain(&mut stderr, &mut err, &mut err_truncated)?;
+    Ok(format!(
+        "{outcome}\nstdout{}:\n{}\nstderr{}:\n{}",
+        if out_truncated { " (truncated)" } else { "" },
+        String::from_utf8_lossy(&out),
+        if err_truncated { " (truncated)" } else { "" },
+        String::from_utf8_lossy(&err)
+    ))
+}
+#[cfg(target_os = "android")]
+fn execute(request: Request, allow_shell: bool, socket: &TcpStream) -> Response {
     if !request.validate() {
         return Response::error("out-of-range input");
     }
@@ -96,6 +190,15 @@ fn execute(request: Request) -> Response {
                     .ok_or_else(|| io::Error::other("screencap did not return PNG"))?;
                 Ok(BASE64_STANDARD.encode(&v[start..]))
             }),
+        Request::Shell {
+            command,
+            timeout_ms,
+        } => {
+            if !allow_shell {
+                return Response::error("Shell not enabled for this helper.");
+            }
+            run_shell(&command, timeout_ms, socket)
+        }
         Request::Stop => return Response::ok("stopping"),
     };
     match result {
@@ -130,13 +233,14 @@ fn main() -> io::Result<()> {
         if std::env::args().any(|a| a == "--detach") && !detach()? {
             return Ok(());
         }
+        let allow_shell = std::env::args().any(|a| a == "--allow-shell");
         loop {
             let request: Request = read_frame(&mut socket)?;
             if boot_seconds().is_none_or(|now| now >= deadline) {
                 break;
             }
             let stopping = matches!(request, Request::Stop);
-            let reply = execute(request);
+            let reply = execute(request, allow_shell, &socket);
             write_frame(&mut socket, &reply)?;
             if stopping {
                 break;

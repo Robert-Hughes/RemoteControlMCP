@@ -27,6 +27,10 @@ pub enum Request {
         key: Key,
     },
     Screenshot,
+    Shell {
+        command: String,
+        timeout_ms: u32,
+    },
     Stop,
 }
 #[derive(Debug, Copy, Clone, Deserialize, Serialize, schemars::JsonSchema)]
@@ -71,6 +75,15 @@ impl Request {
                 y2,
                 duration_ms,
             } => [x1, y1, x2, y2].into_iter().all(coordinate) && (1..=3000).contains(&duration_ms),
+            Self::Shell {
+                ref command,
+                timeout_ms,
+            } => {
+                !command.trim().is_empty()
+                    && command.len() <= 8192
+                    && !command.contains('\0')
+                    && (1..=30_000).contains(&timeout_ms)
+            }
             _ => true,
         }
     }
@@ -82,6 +95,7 @@ impl Request {
             Self::Swipe { .. } => "swipe",
             Self::Key { .. } => "key",
             Self::Screenshot => "screenshot",
+            Self::Shell { .. } => "shell",
             Self::Stop => "stop",
         }
     }
@@ -163,6 +177,27 @@ mod tests {
             .validate()
         );
         assert!(serde_json::from_str::<Request>(r#"{"operation":"exec","command":"id"}"#).is_err());
+        assert!(
+            Request::Shell {
+                command: "id".into(),
+                timeout_ms: 1000
+            }
+            .validate()
+        );
+        assert!(
+            !Request::Shell {
+                command: "id".into(),
+                timeout_ms: 30001
+            }
+            .validate()
+        );
+        assert!(
+            !Request::Shell {
+                command: "".into(),
+                timeout_ms: 1000
+            }
+            .validate()
+        );
         assert!(
             serde_json::from_str::<Request>(r#"{"operation":"tap","x":1,"y":1,"command":"id"}"#)
                 .is_err()

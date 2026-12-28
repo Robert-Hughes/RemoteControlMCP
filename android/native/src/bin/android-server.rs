@@ -28,6 +28,7 @@ mod android {
         connection: Arc<Mutex<Option<TcpStream>>>,
         deadline: u64,
         device_info_path: PathBuf,
+        allow_shell: bool,
     }
     #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -50,18 +51,26 @@ mod android {
         key: Key,
     }
 
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct ShellInput {
+        command: String,
+        timeout_ms: u32,
+    }
     #[tool_router]
     impl Server {
         fn new(
             connection: Arc<Mutex<Option<TcpStream>>>,
             deadline: u64,
             device_info_path: PathBuf,
+            allow_shell: bool,
         ) -> Self {
             Self {
                 tool_router: Self::tool_router(),
                 connection,
                 deadline,
                 device_info_path,
+                allow_shell,
             }
         }
 
@@ -69,9 +78,14 @@ mod android {
             if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
                 return CallToolResult::error(vec![ContentBlock::text("Owner session expired.")]);
             }
+            if matches!(req, Request::Shell { .. }) && !self.allow_shell {
+                return CallToolResult::error(vec![ContentBlock::text(
+                    "Shell execution is not enabled for this owner session.",
+                )]);
+            }
             if !req.validate() {
                 return CallToolResult::error(vec![ContentBlock::text(
-                    "Invalid coordinates or duration.",
+                    "Invalid arguments or duration.",
                 )]);
             }
             let mut guard = self.connection.lock().unwrap();
@@ -99,6 +113,21 @@ mod android {
         }
 
         #[tool(
+            description = "Execute an Android shell-UID command only with explicit owner approval of that command. Requires separate shell opt-in at session start. Timeout 1-30000 ms, bounded output.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = true
+            )
+        )]
+        async fn shell(&self, Parameters(p): Parameters<ShellInput>) -> CallToolResult {
+            self.execute(Request::Shell {
+                command: p.command,
+                timeout_ms: p.timeout_ms,
+            })
+        }
+        #[tool(
             description = "Get instructions for the Android MCP server.",
             annotations(
                 read_only_hint = true,
@@ -109,7 +138,7 @@ mod android {
         )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; private app data, arbitrary commands, and root access are unsupported. Get owner approval before simulated input.",
+                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key and screenshot operate via the authenticated shell helper; An optional shell tool executes commands as shell UID, only when explicitly enabled for this session. Obtain owner approval for each exact shell command; never use it to circumvent Android protections, launch hidden persistent processes, extract secrets, or access unrelated data. Root is unsupported. Get owner approval before simulated input.",
             )])
         }
         #[tool(
@@ -241,6 +270,7 @@ mod android {
                 "swipe" => "swipe",
                 "key" => "key",
                 "screenshot" => "screenshot",
+                "shell" => "shell",
                 _ => "unknown",
             };
             eprintln!("android request: {name}");
@@ -301,6 +331,7 @@ mod android {
         if !valid_secret(&secret) {
             return Err("invalid helper secret".into());
         }
+        let allow_shell = args.iter().any(|a| a == "--allow-shell");
         let deadline =
             remote_control_android::boot_seconds().ok_or("clock unavailable")? + 24 * 60 * 60;
         let connection = Arc::new(Mutex::new(None));
@@ -314,7 +345,7 @@ mod android {
                 let _ = socket.set_read_timeout(Some(Duration::from_secs(3)));
                 let _ = socket.set_write_timeout(Some(Duration::from_secs(3)));
                 if authenticate_helper(&mut socket, &secret).is_ok() {
-                    let _ = socket.set_read_timeout(Some(Duration::from_secs(8)));
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(35)));
                     let _ = socket.set_write_timeout(Some(Duration::from_secs(8)));
                     *conn.lock().unwrap() = Some(socket);
                     eprintln!("Android shell helper authenticated");
@@ -346,6 +377,7 @@ mod android {
                         Arc::clone(&connection),
                         deadline,
                         device_info_path.clone(),
+                        allow_shell,
                     ))
                 },
                 Default::default(),

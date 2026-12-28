@@ -1,4 +1,4 @@
-param([string]$Serial,[switch]$ExpectHelper)
+param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell)
 $ErrorActionPreference='Stop'
 $adb=(Get-Command adb).Source
 $adbArgs=@(); if($Serial){$adbArgs=@('-s',$Serial)}
@@ -35,7 +35,7 @@ $session=[regex]::Match($initial,'(?im)^mcp-session-id: ([^\r\n]+)').Groups[1].V
 if(!$session){throw 'No MCP session; open the app and start a local session.'}
 Invoke-Mcp @{jsonrpc='2.0';method='notifications/initialized'} $session | Out-Null
 $tools=(Read-Result (Invoke-Mcp @{jsonrpc='2.0';id=2;method='tools/list'} $session)).result.tools
-$expected=@('device_info','get_instructions','helper_status','key','ping','screenshot','swipe','tap')
+$expected=@('device_info','get_instructions','helper_status','key','ping','screenshot','shell','swipe','tap')
 if(Compare-Object ($tools.name|Sort-Object) $expected){throw 'Unexpected exposed tool list'}
 Write-Output 'PASS: exact MCP tool allowlist'
 function Invoke-Tool($name,$arguments) {
@@ -55,4 +55,17 @@ if($ExpectHelper) {
 $invalid=Invoke-Tool 'tap' @{x=99999;y=0}
 if(!$invalid.isError){throw 'Invalid coordinate unexpectedly accepted'}
 Write-Output 'PASS: out-of-range input rejected without simulation'
-# No screen capture or input simulation is performed by this read-only smoke test.
+# No screenshot or simulated input; optional shell check only uses harmless commands.
+$shell=Invoke-Tool 'shell' @{command='id';timeout_ms=1000}
+if ($ExpectShell) {
+    if ($shell.isError -or $shell.content[0].text -notmatch 'uid=2000') { throw 'Shell UID test failed' }
+    Write-Output 'PASS: shell UID 2000'
+    $errorOutput=Invoke-Tool 'shell' @{command='printf output; printf error >&2; exit 7';timeout_ms=1000}
+    if ($errorOutput.isError -or $errorOutput.content[0].text -notmatch 'Exit code: 7' -or $errorOutput.content[0].text -notmatch 'output' -or $errorOutput.content[0].text -notmatch 'error') { throw 'Shell stdout/stderr test failed' }
+    $timed=Invoke-Tool 'shell' @{command='sleep 3';timeout_ms=100}
+    if ($timed.content[0].text -notmatch 'Timed out') { throw 'Shell timeout test failed' }
+    Write-Output 'PASS: shell stdout/stderr, exit status and timeout'
+} else {
+    if (!$shell.isError) { throw 'Shell unexpectedly enabled' }
+    Write-Output 'PASS: shell denied without explicit opt-in'
+}
