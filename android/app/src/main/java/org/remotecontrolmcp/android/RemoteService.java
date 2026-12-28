@@ -139,6 +139,11 @@ public final class RemoteService extends Service {
     }
 
     private void startTunnel() {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            tunnelStatus = "Tunnel disabled on debuggable builds";
+            audit(tunnelStatus);
+            return;
+        }
         synchronized (lifecycle) {
             if (stopping.get()) return;
             String id = getSharedPreferences("tunnel", MODE_PRIVATE).getString("id", "");
@@ -170,6 +175,7 @@ public final class RemoteService extends Service {
                 audit(tunnelStatus);
                 java.lang.Process active = tunnel;
                 new Thread(() -> watchTunnel(active), "Tunnel monitor").start();
+                new Thread(() -> watchReadiness(active, health), "Tunnel readiness").start();
             } catch (Exception e) {
                 tunnelStatus = "Tunnel could not start: " + e.getClass().getSimpleName();
                 audit(tunnelStatus);
@@ -188,6 +194,35 @@ public final class RemoteService extends Service {
                 audit(tunnelStatus);
             }
         } catch (IOException | InterruptedException ignored) { }
+    }
+
+    private void watchReadiness(java.lang.Process active, File health) {
+        String last = "";
+        while (!stopping.get() && active.isAlive()) {
+            boolean ready = false;
+            try (LocalSocket socket = new LocalSocket()) {
+                socket.connect(new LocalSocketAddress(health.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
+                socket.setSoTimeout(1500);
+                socket.getOutputStream().write("GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                socket.getOutputStream().flush();
+                InputStream in = socket.getInputStream();
+                StringBuilder line = new StringBuilder();
+                for (int j=0; j<128; j++) {
+                    int b = in.read();
+                    if (b < 0 || b == 10) break;
+                    line.append((char)b);
+                }
+                ready = line.toString().trim().matches("HTTP/1\\.[01] 200(?: .*)?");
+            } catch (IOException ignored) { }
+            if (stopping.get() || !active.isAlive()) break;
+            String current = ready ? "Tunnel runtime ready; remote call still needs verification" : "Tunnel runtime not ready";
+            if (!current.equals(last)) {
+                tunnelStatus = current;
+                audit(current);
+                last = current;
+            }
+            try { Thread.sleep(5000); } catch (InterruptedException e) { break; }
+        }
     }
 
     @Override public void onDestroy() {

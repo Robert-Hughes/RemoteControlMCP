@@ -68,7 +68,6 @@ mod android {
                     "Invalid coordinates or duration.",
                 )]);
             }
-            eprintln!("android request: {}", req.name());
             let mut guard = self.connection.lock().unwrap();
             let Some(socket) = guard.as_mut() else {
                 return CallToolResult::error(vec![ContentBlock::text(
@@ -93,32 +92,76 @@ mod android {
             }
         }
 
-        #[tool(description = "Get instructions for the Android MCP server.")]
+        #[tool(
+            description = "Get instructions for the Android MCP server.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
         async fn get_instructions(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(
                 "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports the Android OS version. tap, swipe, key and screenshot operate via the authenticated shell helper; private app data, arbitrary commands, and root access are unsupported. Get owner approval before simulated input.",
             )])
         }
-        #[tool(description = "Check the ordinary Android app MCP server.")]
+        #[tool(
+            description = "Check the ordinary Android app MCP server.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
         async fn ping(&self) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(crate::protocol::PING_RESPONSE)])
         }
-        #[tool(description = "Check whether the shell-UID helper is authenticated.")]
+        #[tool(
+            description = "Check whether the shell-UID helper is authenticated.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
+        )]
         async fn helper_status(&self) -> CallToolResult {
             self.execute(Request::Status)
         }
         #[tool(
-            description = "Read Android release version, not device serials or personal information."
+            description = "Read Android release version, not device serials or personal information.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
         )]
         async fn device_info(&self) -> CallToolResult {
             self.execute(Request::DeviceInfo)
         }
-        #[tool(description = "Tap a specified screen coordinate after owner approval.")]
+        #[tool(
+            description = "Tap a specified screen coordinate after owner approval.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
+        )]
         async fn tap(&self, Parameters(p): Parameters<Tap>) -> CallToolResult {
             self.execute(Request::Tap { x: p.x, y: p.y })
         }
         #[tool(
-            description = "Swipe between screen coordinates, duration 1–3000 milliseconds, after owner approval."
+            description = "Swipe between screen coordinates, duration 1–3000 milliseconds, after owner approval.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
         )]
         async fn swipe(&self, Parameters(p): Parameters<Swipe>) -> CallToolResult {
             self.execute(Request::Swipe {
@@ -130,13 +173,25 @@ mod android {
             })
         }
         #[tool(
-            description = "Send a supported Android navigation or media key after owner approval."
+            description = "Send a supported Android navigation or media key after owner approval.",
+            annotations(
+                read_only_hint = false,
+                destructive_hint = true,
+                idempotent_hint = false,
+                open_world_hint = false
+            )
         )]
         async fn key(&self, Parameters(p): Parameters<KeyInput>) -> CallToolResult {
             self.execute(Request::Key { key: p.key })
         }
         #[tool(
-            description = "Capture the current screen with owner consent; Android secure surfaces remain protected."
+            description = "Capture the current screen with owner consent; Android secure surfaces remain protected.",
+            annotations(
+                read_only_hint = true,
+                destructive_hint = false,
+                idempotent_hint = true,
+                open_world_hint = false
+            )
         )]
         async fn screenshot(&self) -> CallToolResult {
             self.execute(Request::Screenshot)
@@ -144,6 +199,41 @@ mod android {
     }
     #[tool_handler(router=self.tool_router)]
     impl ServerHandler for Server {
+        async fn call_tool(
+            &self,
+            request: rmcp::model::CallToolRequestParams,
+            context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+            let name = match request.name.as_ref() {
+                "get_instructions" => "get_instructions",
+                "ping" => "ping",
+                "helper_status" => "helper_status",
+                "device_info" => "device_info",
+                "tap" => "tap",
+                "swipe" => "swipe",
+                "key" => "key",
+                "screenshot" => "screenshot",
+                _ => "unknown",
+            };
+            eprintln!("android request: {name}");
+            let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+            let result = self.tool_router.call(call).await;
+            let failed = match &result {
+                Ok(rmcp::model::CallToolResponse::Complete(response)) => {
+                    response.is_error.unwrap_or(false)
+                }
+                _ => true,
+            };
+            eprintln!(
+                "android request result: {name} {}",
+                if failed {
+                    "rejected or failed"
+                } else {
+                    "completed"
+                }
+            );
+            result
+        }
         fn get_info(&self) -> ServerInfo {
             crate::protocol::server_info("remote-control-mcp-android", env!("CARGO_PKG_VERSION"))
         }
@@ -151,6 +241,9 @@ mod android {
 
     pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         let uid = unsafe { libc::getuid() };
+        unsafe {
+            libc::umask(0o077);
+        }
         let parent = unsafe { libc::getppid() };
         if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0
             || unsafe { libc::getppid() } != parent

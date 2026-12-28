@@ -17,9 +17,11 @@ public final class MainActivity extends Activity {
     private Button start, stop, importKey, forgetKey;
     private EditText tunnelId;
     private boolean codeVisible;
+    private boolean debugBuild;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        debugBuild = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -43,6 +45,7 @@ public final class MainActivity extends Activity {
         tunnel = new CheckBox(this);
         tunnel.setText("Enable separately provisioned OpenAI tunnel");
         tunnel.setChecked(false);
+        tunnel.setEnabled(!debugBuild);
         layout.addView(tunnel);
         tunnelId = new EditText(this);
         tunnelId.setSingleLine();
@@ -95,7 +98,7 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 11);
                 return;
             }
-            if (tunnel.isChecked()) {
+            if (!debugBuild && tunnel.isChecked()) {
                 String id = tunnelId.getText().toString().trim();
                 if (!id.matches("[A-Za-z0-9_-]{1,128}") || !new File(getFilesDir(),"tunnel.key").isFile()) {
                     Toast.makeText(this,"Enter a separate Android tunnel ID and import its key first",Toast.LENGTH_LONG).show();
@@ -121,12 +124,13 @@ public final class MainActivity extends Activity {
                     else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 }
                 boolean hasKey = new File(getFilesDir(),"tunnel.key").isFile();
-                setTextIfChanged(keyStatus,hasKey ? "Android tunnel key imported" : "No Android tunnel key");
+                setTextIfChanged(keyStatus, debugBuild ? "Development build: real tunnel credentials disabled" :
+                    hasKey ? "Android tunnel key imported" : "No Android tunnel key");
                 start.setEnabled(!RemoteService.running);
                 stop.setEnabled(RemoteService.running);
-                tunnel.setEnabled(!RemoteService.running);
-                tunnelId.setEnabled(!RemoteService.running && tunnel.isChecked());
-                importKey.setEnabled(!RemoteService.running && tunnel.isChecked());
+                tunnel.setEnabled(!debugBuild && !RemoteService.running);
+                tunnelId.setEnabled(!debugBuild && !RemoteService.running && tunnel.isChecked());
+                importKey.setEnabled(!debugBuild && !RemoteService.running && tunnel.isChecked());
                 forgetKey.setEnabled(!RemoteService.running && hasKey);
                 handler.postDelayed(this, 500);
             }
@@ -141,10 +145,17 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);
-        if (request != PICK_KEY || result != RESULT_OK || data == null || data.getData() == null || RemoteService.running) return;
+        if (debugBuild || request != PICK_KEY || result != RESULT_OK || data == null || data.getData() == null || RemoteService.running) return;
         try (InputStream in = getContentResolver().openInputStream(data.getData())) {
             if (in == null) throw new IOException("No file stream");
-            byte[] bytes = in.readNBytes(65537);
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                if (buffer.size() + read > 65536) throw new IOException("Key file too large");
+                buffer.write(chunk,0,read);
+            }
+            byte[] bytes = buffer.toByteArray();
             if (bytes.length == 0 || bytes.length > 65536) throw new IOException("Invalid key file size");
             File dst = new File(getFilesDir(),"tunnel.key");
             File tmp = new File(getFilesDir(),"tunnel.key.importing");

@@ -71,7 +71,7 @@ cd android
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-The APK packages the Rust executable as an extracted native library called libandroid_server.so, allowing execution from the package-managed executable directory rather than writable app data. The separate native helper is built at `android/native/target/aarch64-linux-android/release/android-helper`. Release builds must be signed with an owner's key outside the repository; the debug APK supports development-only run-as and is not recommended for persistent deployment.
+The APK packages the Rust executable as an extracted native library called libandroid_server.so, allowing execution from the package-managed executable directory rather than writable app data. The separate native helper is built at `android/native/target/aarch64-linux-android/release/android-helper`. Release builds must be signed with an owner-controlled, non-debug signing key outside the repository. The debug APK supports development-only run-as, so tunnel key import and tunnel launch are disabled in debuggable builds. Before real provisioning, uninstall the debug test APK and install a separately signed, non-debuggable release; do not sign a production build with the debug key.
 
 1. Open Remote Control MCP. Start a local session and grant the notification permission if needed.
 2. Start the helper from the PC using the displayed one-time token: `android/scripts/Start-AndroidHelper.ps1`. It reads the token with a secure console prompt, pushes the helper to a dedicated shell-accessible path, starts it via stdin authentication, detaches it after authentication and removes the staged executable. Supply -Serial if multiple ADB devices are attached.
@@ -81,9 +81,11 @@ The APK packages the Rust executable as an extracted native library called liban
 
 ## Tunnel provisioning
 
-Use a separately registered OpenAI Secure MCP Tunnel for the Android device; never reuse the desktop tunnel ID/key. The official runtime can be built for GOOS=android GOARCH=arm64 using the NDK and packaged as `android/prebuilt/arm64-v8a/libtunnel_client.so` (ignored generated binary; see reproducible tunnel build notes). The desktop application's existing tunnel configuration stays untouched.
+Use a separately registered OpenAI Secure MCP Tunnel for the Android device; never reuse the desktop tunnel ID/key. The official runtime can be built for GOOS=android GOARCH=arm64 using the NDK and packaged as `android/prebuilt/arm64-v8a/libtunnel_client.so` (ignored generated binary; see the pinned build script below). The desktop application's existing tunnel configuration stays untouched.
 
-The owner imports the separately downloaded runtime key using Android's document picker, enters that tunnel's ID, selects Enable separately provisioned OpenAI tunnel, and explicitly confirms when starting a session. The app stores the key with mode 0600 inside its own private storage and keeps backups disabled. It passes only the key-file path, no secret bytes in environment variables or argv. Forget removes the local key; revocation at the OpenAI portal remains necessary if the owner wants to invalidate the credential itself.
+Build the official runtime from a separate clean checkout of https://github.com/openai/tunnel-client at pinned commit 72a71696e39463b60e1b9a9eb87fe98d75c3aec1. Run `android/scripts/Build-AndroidTunnel.ps1 -SourceDirectory <checkout>` with Go 1.27.5 and the existing NDK. The script builds the narrow runtime entry point with native bionic DNS, 16 KiB ELF alignment, records build provenance, ELF metadata, actual Android dependency inventory and upstream notices under ignored prebuilt. The APK does not redistribute the upstream runtime unless this local build artifact is supplied. Upstream license report currently covers desktop platforms; any public Android distribution should independently validate the Android-specific dependency license notices.
+
+After installing a non-debuggable signed release, the owner imports the separately downloaded runtime key using Android's document picker, enters that tunnel's ID, selects Enable separately provisioned OpenAI tunnel, and explicitly confirms when starting a session. The app stores the key with mode 0600 inside its own private storage and keeps backups disabled. It passes only the key-file path, no secret bytes in environment variables or argv. Forget removes the local key; revocation at the OpenAI portal remains necessary if the owner wants to invalidate the credential itself.
 
 The tunnel child runs as the app UID and is started only after the private MCP socket is listening. Its runtime uses these arguments (with Android paths computed by the app):
 
@@ -100,12 +102,12 @@ run
 --log.format=json
 ```
 
-No Harpoon targets are configured. Raw tunnel logs are discarded instead of exposing credentials or call contents. The app logs only process lifecycle and health status. The native launcher installs a parent-death signal before exec, and Stop forcibly terminates both app-owned children. Android's network and battery policies still apply; actual off-Wi-Fi, screen-off and process-restart resilience must be tested before considering it production-ready.
+No Harpoon targets are configured. Raw tunnel logs are discarded instead of exposing credentials or call contents. The app logs only process lifecycle and health status. It polls /readyz over the private health socket; HTTP 200 means the runtime reports ready, not necessarily that a remote tool call has been verified. The native launcher installs a parent-death signal before exec, and Stop forcibly terminates both app-owned children. Android's network and battery policies still apply; actual off-Wi-Fi, screen-off and process-restart resilience must be tested before considering it production-ready.
 
 ## Validation checklist
 
-- Host: cargo fmt --check, cargo test --locked --offline, cargo clippy --locked --offline --all-targets -- -D warnings in android/native.
-- Android cross-compile: cargo clippy and release build for aarch64-linux-android with NDK linker; Debug APK assembled.
+- Host: cargo fmt --check, cargo test --locked --offline, cargo clippy --locked --offline --all-targets -- -D warnings in android/native (six protocol tests including incorrect secret and role/nonce-bound replay checks).
+- Android cross-compile: cargo clippy and release build for aarch64-linux-android with NDK linker; Debug and unsigned non-debuggable release APK assembled; 16 KiB ELF load alignment and release APK zip alignment checked.
 - Physical handset: installed prototype, app sandbox and socket permissions confirmed, wrong helper token refused, correct helper detached at shell UID, exact MCP tool list and read-only smoke checks verified.
 - Further physical tests with owner permission: revised foreground-service lifecycle, Stop and parent-death cleanup, screenshot of a nonsensitive screen (including unfolded device), tap/swipe/key on a designated test screen, network sleep/change while tunnel runs.
 - External provisioning: obtain a separate owner-approved tunnel registration/key first; then check runtime health, actual remote tool calls, owner Stop revocation, and no impact on desktop sessions. Do not claim remote connection tested without a valid authorised tunnel.

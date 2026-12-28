@@ -286,6 +286,23 @@ mod handshake_tests {
         server.join().unwrap();
     }
 }
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    #[test]
+    fn response_is_bound_to_role_and_both_fresh_nonces() {
+        let secret = "a".repeat(64);
+        let a = "b".repeat(64);
+        let b = "c".repeat(64);
+        let c = "d".repeat(64);
+        let original = proof(&secret, "helper", &a, &b);
+        assert!(!secrets_match(&original, &proof(&secret, "server", &a, &b)));
+        assert!(!secrets_match(&original, &proof(&secret, "helper", &c, &b)));
+        assert!(!secrets_match(&original, &proof(&secret, "helper", &a, &c)));
+        assert!(!secrets_match(&original, &secret));
+    }
+}
 #[cfg(target_os = "android")]
 pub fn boot_seconds() -> Option<u64> {
     let mut time = libc::timespec {
