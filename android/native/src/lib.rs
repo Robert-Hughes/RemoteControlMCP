@@ -4,6 +4,8 @@ pub mod binary_content;
 pub mod file_core;
 #[path = "../../../src/process_contract.rs"]
 pub mod process_contract;
+#[path = "../../../src/request_log.rs"]
+pub mod request_log;
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};

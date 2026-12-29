@@ -4,6 +4,7 @@ version = "0.1.1"
 edition = "2024"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 rmcp = { version = "3.1", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }

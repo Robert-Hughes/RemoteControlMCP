@@ -54,7 +54,10 @@ fn tool_call_boundary_logs_requested_names_verbatim() {
     use rmcp::ServiceExt;
 
     let path = generate_temp_test_path("tool_usage.jsonl");
-    let usage_log = UsageLog::open_at(&path);
+    let request_log_path = generate_temp_test_path("request_log.jsonl");
+    let usage_log = UsageLog::open_at(&path).with_request_log(
+        crate::request_log::RequestLog::open(request_log_path.clone()),
+    );
     let (tx, _rx) = std::sync::mpsc::channel();
     let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
     let server = McpServer::new_with_instructions_and_usage(
@@ -104,6 +107,26 @@ fn tool_call_boundary_logs_requested_names_verbatim() {
     assert_eq!(records.len(), 2);
     assert_eq!(records[0]["tool"], "ping");
     assert_eq!(records[1]["tool"], unusual_name);
+    let detail: Vec<serde_json::Value> = std::fs::read_to_string(&request_log_path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(detail.len(), 4);
+    assert_eq!(detail[0]["tool"], "ping");
+    assert_eq!(detail[0]["event"], "request_started");
+    assert_eq!(detail[1]["event"], "request_finished");
+    assert_eq!(detail[0]["request_id"], detail[1]["request_id"]);
+    assert_eq!(detail[1]["status"], "completed");
+    assert!(
+        detail[1]["result"]
+            .to_string()
+            .contains(crate::protocol::PING_RESPONSE)
+    );
+    assert_eq!(detail[2]["tool"], unusual_name);
+    assert_eq!(detail[3]["status"], "rpc_error");
+    assert_eq!(detail[2]["request_id"], detail[3]["request_id"]);
+    std::fs::remove_file(request_log_path).unwrap();
     std::fs::remove_file(path).unwrap();
 }
 

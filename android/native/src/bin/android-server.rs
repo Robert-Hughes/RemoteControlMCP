@@ -32,6 +32,7 @@ mod android {
         deadline: u64,
         device_info_path: PathBuf,
         allow_shell: bool,
+        request_log: request_log::RequestLog,
     }
     #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -114,6 +115,7 @@ mod android {
             deadline: u64,
             device_info_path: PathBuf,
             allow_shell: bool,
+            request_log: request_log::RequestLog,
         ) -> Self {
             Self {
                 tool_router: Self::tool_router(),
@@ -121,6 +123,7 @@ mod android {
                 deadline,
                 device_info_path,
                 allow_shell,
+                request_log,
             }
         }
 
@@ -682,6 +685,7 @@ mod android {
             request: rmcp::model::CallToolRequestParams,
             context: rmcp::service::RequestContext<rmcp::RoleServer>,
         ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+            let record = self.request_log.begin(&request);
             let name = match request.name.as_ref() {
                 "get_instructions" => "get_instructions",
                 "ping" => "ping",
@@ -714,6 +718,7 @@ mod android {
             eprintln!("android request: {name}");
             let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
             let result = self.tool_router.call(call).await;
+            record.finish(&result);
             let failed = match &result {
                 Ok(rmcp::model::CallToolResponse::Complete(response)) => {
                     response.is_error.unwrap_or(false)
@@ -810,6 +815,12 @@ mod android {
         });
         let socket_path = private.join("mcp.sock");
         let device_info_path = private.join("device-info");
+        let request_log = request_log::RequestLog::open(
+            private
+                .parent()
+                .ok_or("private files directory missing")?
+                .join("request-log.jsonl"),
+        );
         if socket_path.exists() {
             fs::remove_file(&socket_path)?;
         }
@@ -832,6 +843,7 @@ mod android {
                         deadline,
                         device_info_path.clone(),
                         allow_shell,
+                        request_log.clone(),
                     ))
                 },
                 Default::default(),

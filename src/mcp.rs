@@ -1103,9 +1103,11 @@ impl ServerHandler for McpServer {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        self.usage_log.record(request.name.as_ref());
+        let record = self.usage_log.begin(&request);
         let context = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(context).await
+        let result = self.tool_router.call(context).await;
+        record.finish(&result);
+        result
     }
 
     fn initialize(

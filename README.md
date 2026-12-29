@@ -69,7 +69,25 @@ Every attempted `tools/call` request is appended to `tool-usage.jsonl` in the pl
 {"timestamp":"2026-08-26T14:31:04.125+01:00","tool":"read_file"}
 ```
 
-Tool names are recorded exactly as received, including unknown or misspelled names, while arguments and results are not recorded. Calls are logged before tool lookup and argument validation, so rejected attempts are included in later usage tallies.
+Tool names are recorded as received, including unknown or misspelled names, except sensitive or excessively long values are redacted/bounded. Arguments and results are not recorded in this usage-count file. Calls are logged before tool lookup and argument validation, so rejected attempts are included in later usage tallies.
+
+## Shared request diagnostics (desktop and Android)
+
+Both servers use `src/request_log.rs` at the actual MCP `tools/call` boundary, before dispatch/typed argument validation. The GUI/audit history stays lightweight. Desktop's existing `tool-usage.jsonl` retains one timestamp/tool-name entry per attempt for usage counts; the older temporary desktop text log now contains lifecycle/tunnel status only, not duplicate request debug dumps.
+
+The detailed file is `request-log.jsonl` in the local application data directory on desktop (same directory as the usage log), and under the Android app-private `files/` directory (`run-as org.remotecontrolmcp.android` for authorized debug access; inaccessible to ordinary apps on release). Each request has a start record and exactly one terminal record unless the process is abruptly killed. For example:
+
+~~~json
+{"timestamp":"2026-12-29T22:00:00.000Z","event":"request_started","request_id":"1234-1798581600000-1","tool":"read_file","arguments":{"path":"sample.txt","start_line":1,"end_line":2}}
+{"timestamp":"2026-12-29T22:00:00.012Z","event":"request_finished","request_id":"1234-1798581600000-1","tool":"read_file","status":"completed","duration_ms":12,"result":{"status":"completed","text":"1: sample"}}
+~~~
+
+Request IDs are local diagnostic identifiers (PID, process-start timestamp, sequence), not authentication/session identifiers. Terminal status distinguishes completed, tool_error, rpc_error, cancelled, input_required, and task_created; structured tool results additionally retain operation-specific status/exit codes/PIDs. Cancellation describes the returned or dropped request, not rollback of operating-system work. Process stdout/stderr tails and paths are included when non-sensitive; durable process output files remain separate. Native binary/image/audio payloads are never copied, only metadata.
+
+The logger retains at most two approximately 8 MiB generations (`request-log.jsonl` and `request-log.old.jsonl`), rotates before a whole record would cross the limit, and flushes every record. Individual text values retain up to 4096 Unicode characters and an explicit truncation marker; nested collections, depth and total detail are bounded. Logging failures disable the diagnostic writer for that process with a fixed stderr warning, without failing MCP or weakening access controls.
+
+Keep these files private; ordinary file/command output can include personal information. No HTTP envelope, authentication or session-state metadata, upload URL, binary data, input-text contents, or explicit environment values are copied into the request log. Known credential-like keys, strings and paths (including tunnel key paths/authorization fields), URLs and likely encoded/token strings are redacted; sensitive requests suppress string details and results except bounded safe operation metadata. Sensitive managed-job PIDs and output paths carry redaction to follow-up status and typed file reads in that process. This is conservative defence-in-depth, not a guarantee that arbitrary unlabeled secrets returned by unrelated commands can be recognized: do not use remote commands to read raw credentials. Existing historical logs precede this policy and are not rewritten. Do not upload logs wholesale to public issue trackers.
+
 
 ## Maximum request timeout
 

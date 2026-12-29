@@ -8,6 +8,7 @@ mod file_transfer;
 mod mcp;
 mod process_contract;
 mod protocol;
+mod request_log;
 mod runtime_environment;
 mod settings;
 mod tunnel;

@@ -1,16 +1,13 @@
-use crate::mcp::{RequestData, RequestUpdate, UiEvent, UiEventKind};
+//! Desktop lifecycle/tunnel diagnostics. Detailed calls are logged at the shared MCP boundary.
+use crate::mcp::{UiEvent, UiEventKind};
+use crate::request_log::{MAX_FIELD_CHARS, safe_text};
 use chrono::Local;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
-#[cfg(test)]
-use std::path::Path;
-
-const MAX_FIELD_CHARS: usize = 4096;
 
 pub struct DiskLog {
     writer: Option<BufWriter<File>>,
 }
-
 impl DiskLog {
     pub fn open() -> Self {
         let directory = crate::runtime_environment::application_temp_directory();
@@ -21,176 +18,81 @@ impl DiskLog {
             timestamp
         ));
         let writer = std::fs::create_dir_all(&directory)
-            .and_then(|_| OpenOptions::new().create_new(true).write(true).open(&path))
+            .and_then(|_| OpenOptions::new().create_new(true).write(true).open(path))
             .ok()
             .map(BufWriter::new);
         let mut log = Self { writer };
-        log.write("application_started", None, "Remote Control MCP started");
+        log.write("application_started", "Remote Control MCP started");
         log
     }
-
-    #[cfg(test)]
-    fn open_at(path: &Path) -> Self {
-        let writer = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(path)
-            .ok()
-            .map(BufWriter::new);
-        Self { writer }
-    }
-
     pub fn log_ui_event(&mut self, event: &UiEvent) {
         match &event.kind {
-            UiEventKind::RequestStarted { id, request, .. } => {
-                self.write("request_started", Some(id.get()), &format_request(request))
-            }
-            UiEventKind::RequestUpdated {
-                update: RequestUpdate::LaunchProcessOutputProgress { .. },
-                ..
-            } => {}
-            UiEventKind::RequestUpdated { id, update } => {
-                self.write("request_updated", Some(id.get()), &format_update(update))
-            }
-            kind => self.write("lifecycle", None, &format!("{kind:?}")),
+            // Request details now have one source of truth at the actual tool-call boundary.
+            // Never duplicate unsanitized Debug dumps from the UI transport.
+            UiEventKind::RequestStarted { .. } | UiEventKind::RequestUpdated { .. } => {}
+            kind => self.write("lifecycle", &format!("{kind:?}")),
         }
     }
-
     pub fn log_tunnel(&mut self, event: &str, details: impl AsRef<str>) {
-        self.write(event, None, details.as_ref());
+        // Raw tunnel error text is not request diagnostics and could contain authentication
+        // details. Keep lifecycle status; the UI retains the live diagnostic.
+        let details = if event.ends_with("failed") || event.ends_with("disconnected") {
+            "[details omitted; see live status]"
+        } else {
+            details.as_ref()
+        };
+        self.write(event, details);
     }
-
-    fn write(&mut self, event: &str, request_id: Option<u64>, details: &str) {
+    fn write(&mut self, event: &str, details: &str) {
         let Some(writer) = self.writer.as_mut() else {
             return;
         };
         let timestamp = Local::now().to_rfc3339();
-        let request = request_id
-            .map(|id| format!(" request_id={id}"))
-            .unwrap_or_default();
-        let details = truncate(details, MAX_FIELD_CHARS)
-            .replace('\r', "\\rr")
+        let details = safe_text(details, MAX_FIELD_CHARS)
+            .replace('\r', "\\r")
             .replace('\n', "\\n");
-        let _ = writeln!(
-            writer,
-            "{timestamp} event={event}{request} details={details}"
-        );
-        let _ = writer.flush();
+        let result = writeln!(writer, "{timestamp} event={event} details={details}")
+            .and_then(|_| writer.flush());
+        if result.is_err() {
+            eprintln!("Lifecycle logging failed and has been disabled");
+            self.writer = None;
+        }
     }
 }
-
-fn format_request(request: &RequestData) -> String {
-    format!("parameters={request:?}")
-}
-
-fn format_update(update: &RequestUpdate) -> String {
-    format!("result={update:?}")
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    let count = value.chars().count();
-    if count <= max_chars {
-        return value.to_string();
-    }
-    let kept: String = value.chars().take(max_chars).collect();
-    format!("{kept}… [truncated {} characters]", count - max_chars)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::{RequestId, UiEventKind};
+    use crate::mcp::{RequestId, RequestUpdate};
     use std::time::Duration;
-
     #[test]
-    fn logs_request_id_results_and_truncates_long_fields() {
+    fn lifecycle_logs_no_raw_request_or_tunnel_error_details() {
         let path =
-            std::env::temp_dir().join(format!("rmcp-disk-log-test-{}.log", std::process::id()));
-        let mut log = DiskLog::open_at(&path);
+            std::env::temp_dir().join(format!("rmcp-lifecycle-test-{}.log", std::process::id()));
+        let mut log = DiskLog {
+            writer: Some(BufWriter::new(File::create(&path).unwrap())),
+        };
         log.log_ui_event(&UiEvent {
             elapsed: Duration::ZERO,
             kind: UiEventKind::RequestUpdated {
                 id: RequestId(42),
                 update: RequestUpdate::InternalFailure {
-                    error: "x".repeat(MAX_FIELD_CHARS + 50),
+                    error: "private test content".into(),
                 },
             },
         });
-        log.log_ui_event(&UiEvent {
-            elapsed: Duration::ZERO,
-            kind: UiEventKind::RequestUpdated {
-                id: RequestId(43),
-                update: RequestUpdate::LaunchProcessResponded {
-                    status: crate::mcp::LaunchProcessStatus::Completed,
-                    error: None,
-                    pid: Some(123),
-                    exit_code: Some(0),
-                    stdout: Some("inline stdout".to_string()),
-                    stderr: Some("inline stderr".to_string()),
-                    stdout_file: None,
-                    stderr_file: None,
-                },
-            },
-        });
-        log.log_ui_event(&UiEvent {
-            elapsed: Duration::ZERO,
-            kind: UiEventKind::RequestUpdated {
-                id: RequestId(44),
-                update: RequestUpdate::ReadFileResponded {
-                    status: crate::mcp::ReadFileStatus::Completed,
-                    error: None,
-                    actual_start_line: Some(1),
-                    actual_end_line: Some(1),
-                    next_start_line: None,
-                    eof: Some(true),
-                    text: "returned file text".to_string(),
-                },
-            },
-        });
-        log.log_ui_event(&UiEvent {
-            elapsed: Duration::ZERO,
-            kind: UiEventKind::RequestUpdated {
-                id: RequestId(45),
-                update: RequestUpdate::LaunchProcessOutputProgress {
-                    pid: 123,
-                    stdout_lines: 10,
-                    stderr_lines: 2,
-                    stdout_truncated: true,
-                    stderr_truncated: false,
-                },
-            },
-        });
-        drop(log);
-        let text = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        assert!(text.contains("event=request_updated request_id=42"));
-        assert!(text.contains("result=InternalFailure"));
-        assert!(text.contains("inline stdout"));
-        assert!(text.contains("inline stderr"));
-        assert!(text.contains("returned file text"));
-        assert!(text.contains("[truncated"));
-        assert!(!text.contains("request_id=45"));
-        assert!(!text.contains("LaunchProcessOutputProgress"));
-        assert!(text.len() < MAX_FIELD_CHARS + 1_500);
-    }
-
-    #[test]
-    fn logs_lifecycle_and_tunnel_events() {
-        let path = std::env::temp_dir().join(format!(
-            "rmcp-disk-log-lifecycle-test-{}.log",
-            std::process::id()
-        ));
-        let mut log = DiskLog::open_at(&path);
         log.log_ui_event(&UiEvent {
             elapsed: Duration::ZERO,
             kind: UiEventKind::HttpConnectionOpened,
         });
         log.log_tunnel("tunnel_process_launched", "log_path=C:\\temp\\tunnel.log");
+        log.log_tunnel("tunnel_failed", "unexpected fake credential value");
         drop(log);
         let text = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        assert!(text.contains("details=HttpConnectionOpened"));
+        std::fs::remove_file(path).unwrap();
+        assert!(text.contains("HttpConnectionOpened"));
         assert!(text.contains("event=tunnel_process_launched"));
+        assert!(text.contains("event=tunnel_failed"));
+        assert!(!text.contains("private test content"));
+        assert!(!text.contains("unexpected fake credential value"));
     }
 }

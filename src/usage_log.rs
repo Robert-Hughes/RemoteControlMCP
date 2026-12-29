@@ -1,3 +1,4 @@
+use crate::request_log::{RequestLog, RequestRecord};
 use chrono::{Local, SecondsFormat};
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
@@ -10,6 +11,7 @@ const USAGE_LOG_FILE: &str = "tool-usage.jsonl";
 #[derive(Clone)]
 pub struct UsageLog {
     writer: Arc<Mutex<Option<BufWriter<File>>>>,
+    request_log: RequestLog,
 }
 
 #[derive(Serialize)]
@@ -20,13 +22,24 @@ struct UsageRecord<'a> {
 
 impl UsageLog {
     pub fn open() -> Self {
-        match usage_log_path().and_then(|path| open_writer(&path)) {
+        let request_log = usage_log_path()
+            .ok()
+            .map(|path| RequestLog::open(path.with_file_name("request-log.jsonl")))
+            .unwrap_or_else(RequestLog::disabled);
+        let mut log = match usage_log_path().and_then(|path| open_writer(&path)) {
             Ok(writer) => Self::from_writer(Some(writer)),
             Err(error) => {
                 eprintln!("Tool usage logging is disabled: {error}");
                 Self::disabled()
             }
-        }
+        };
+        log.request_log = request_log;
+        log
+    }
+
+    pub fn begin(&self, request: &rmcp::model::CallToolRequestParams) -> RequestRecord {
+        self.record(request.name.as_ref());
+        self.request_log.begin(request)
     }
 
     pub fn record(&self, tool: &str) {
@@ -37,9 +50,10 @@ impl UsageLog {
         let Some(file_writer) = writer.as_mut() else {
             return;
         };
+        let safe_tool = crate::request_log::safe_text(tool, crate::request_log::MAX_FIELD_CHARS);
         let record = UsageRecord {
             timestamp: Local::now().to_rfc3339_opts(SecondsFormat::Millis, false),
-            tool,
+            tool: &safe_tool,
         };
         let result = serde_json::to_writer(&mut *file_writer, &record)
             .and_then(|()| file_writer.write_all(b"\n").map_err(serde_json::Error::io))
@@ -57,9 +71,15 @@ impl UsageLog {
     fn from_writer(writer: Option<BufWriter<File>>) -> Self {
         Self {
             writer: Arc::new(Mutex::new(writer)),
+            request_log: RequestLog::disabled(),
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_request_log(mut self, request_log: RequestLog) -> Self {
+        self.request_log = request_log;
+        self
+    }
     #[cfg(test)]
     pub(crate) fn open_at(path: &Path) -> Self {
         Self::from_writer(open_writer(path).ok())
