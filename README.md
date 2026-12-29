@@ -34,14 +34,14 @@ The server sends a short bootstrap instruction in its initialisation response di
 
 The effective instructions have two sources:
 
-* `instructions/GENERAL.md` is committed to the repository and embedded into the executable at compile time. It documents machine-independent use of the Remote Control MCP tools.
-* `instructions/LOCAL.md` is gitignored and loaded from the checkout at runtime. It can document programs, paths, and operational guidance specific to the host machine.
+* `instructions/GENERAL.md` is committed and embedded into both native executables, together with platform-specific `instructions/DESKTOP.md` or `instructions/ANDROID.md`. The shared Rust startup loader composes these with optional runtime local guidance.
+* Desktop `instructions/LOCAL.md` is gitignored and loaded from the checkout at runtime as before. It can document programs, paths, and operational guidance specific to the host machine. Android uses the app-private `files/LOCAL.md` instead; see [device-specific instructions](docs/ANDROID.md#device-specific-instructions).
 
 The local file is resolved relative to `CARGO_MANIFEST_DIR`, so it does not depend on the process working directory. A successful non-empty load is reported in the GUI and on standard error with the resolved path. A missing, empty, or unreadable local file falls back to general-only instructions and produces a non-fatal GUI warning as well as a standard-error warning.
 
-Within `GENERAL.md`, `${INSTRUCTIONS_DIR}` is replaced at startup with the absolute path of the directory containing `LOCAL.md`, even when the local file is missing or empty. This lets clients locate task-specific files such as `SOFTWARE_DEV.md` using `read_file`. Those files are read on demand rather than included in `get_instructions`.
+Within desktop `DESKTOP.md`, `${INSTRUCTIONS_DIR}` is replaced at startup with the absolute path of the directory containing `LOCAL.md`, even when the local file is missing or empty. This lets clients locate task-specific files such as `SOFTWARE_DEV.md` using `read_file`. Those files are read on demand rather than included in `get_instructions`.
 
-Changes to `GENERAL.md` require a rebuild. Changes to `LOCAL.md` require a server restart and a fresh `get_instructions` call, but no rebuild. Changes to task-specific files take effect the next time a client reads them.
+Changes to embedded general or platform guidance require a rebuild. Changes to `LOCAL.md` require a server restart and a fresh `get_instructions` call, but no rebuild. Changes to task-specific files take effect the next time a client reads them.
 
 ## Runtime identity and working directory
 

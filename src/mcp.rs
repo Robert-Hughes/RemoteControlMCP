@@ -12,7 +12,6 @@ use rmcp::{ServerHandler, handler::server::tool::ToolRouter, tool, tool_handler,
 use rmcp::{schemars, serde};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -35,102 +34,40 @@ mod read_binary_file;
 mod read_file;
 mod write_file;
 
-const GENERAL_INSTRUCTIONS: &str = include_str!("../instructions/GENERAL.md");
+pub use crate::instruction_catalog::LocalInstructionsDiagnostic;
+use crate::instruction_catalog::{
+    self, GetInstructionsRequest, GetInstructionsResult, LoadedServerInstructions, Platform,
+};
+#[cfg(test)]
+use crate::instruction_catalog::{GENERAL_INSTRUCTIONS, MACHINE_INSTRUCTIONS_HEADING};
+
 const LOCAL_INSTRUCTIONS_RELATIVE_PATH: &str = "instructions/LOCAL.md";
-const MACHINE_INSTRUCTIONS_HEADING: &str = "# Machine-specific instructions";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LocalInstructionsDiagnostic {
-    Loaded { path: PathBuf },
-    Warning { path: PathBuf, message: String },
-}
-
-struct LoadedServerInstructions {
-    instructions: Arc<str>,
-    diagnostic: LocalInstructionsDiagnostic,
-}
 
 fn local_instructions_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(LOCAL_INSTRUCTIONS_RELATIVE_PATH)
 }
 
+#[cfg(test)]
 fn read_local_instructions(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    instruction_catalog::read_local_instructions(path, None)
 }
 
+#[cfg(test)]
 fn compose_instructions(local_instructions: Option<&str>, instructions_dir: &Path) -> Arc<str> {
-    let general = GENERAL_INSTRUCTIONS
-        .trim()
-        .replace("${INSTRUCTIONS_DIR}", &instructions_dir.to_string_lossy());
-    let Some(local) = local_instructions
-        .map(str::trim)
-        .filter(|contents| !contents.is_empty())
-    else {
-        return Arc::from(general);
-    };
-
-    Arc::from(format!(
-        "{general}\n\n---\n\n{MACHINE_INSTRUCTIONS_HEADING}\n\n{local}"
-    ))
-}
-
-fn warning_instructions(
-    path: &Path,
-    instructions_dir: &Path,
-    message: String,
-) -> LoadedServerInstructions {
-    eprintln!(
-        "Warning: failed to load machine-specific MCP instructions from {}: {message}",
-        path.display()
-    );
-    LoadedServerInstructions {
-        instructions: compose_instructions(None, instructions_dir),
-        diagnostic: LocalInstructionsDiagnostic::Warning {
-            path: path.to_path_buf(),
-            message,
-        },
-    }
+    instruction_catalog::compose_instructions(
+        Platform::Desktop,
+        local_instructions,
+        instructions_dir,
+    )
 }
 
 fn load_server_instructions_from_path(path: &Path) -> LoadedServerInstructions {
-    let instructions_dir = path
-        .parent()
-        .unwrap_or(Path::new(env!("CARGO_MANIFEST_DIR")));
-    match read_local_instructions(path) {
-        Ok(Some(contents)) if !contents.trim().is_empty() => {
-            eprintln!(
-                "Loaded machine-specific MCP instructions from {}",
-                path.display()
-            );
-            LoadedServerInstructions {
-                instructions: compose_instructions(Some(&contents), instructions_dir),
-                diagnostic: LocalInstructionsDiagnostic::Loaded {
-                    path: path.to_path_buf(),
-                },
-            }
-        }
-        Ok(Some(_)) => warning_instructions(path, instructions_dir, "file is empty".to_string()),
-        Ok(None) => warning_instructions(path, instructions_dir, "file not found".to_string()),
-        Err(error) => warning_instructions(path, instructions_dir, error.to_string()),
-    }
+    instruction_catalog::load_server_instructions_from_path(Platform::Desktop, path)
 }
 
 fn load_server_instructions() -> LoadedServerInstructions {
     load_server_instructions_from_path(&local_instructions_path())
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct GetInstructionsResult {
-    pub instructions: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct GetInstructionsRequest {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

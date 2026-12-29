@@ -1,4 +1,4 @@
-param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell,[switch]$ExpectParity,[switch]$ExpectLineFiles,[switch]$ExpectMaxLineFiles,[switch]$SkipParityProcessTests,[switch]$ExpectSymlinkCheck,[switch]$ExpectIcon)
+param([string]$Serial,[switch]$ExpectHelper,[switch]$ExpectShell,[switch]$ExpectParity,[switch]$ExpectLineFiles,[switch]$ExpectMaxLineFiles,[switch]$SkipParityProcessTests,[switch]$ExpectSymlinkCheck,[switch]$ExpectIcon,[switch]$InstructionsOnly,[string]$ExpectLocalInstructionsPath)
 $ErrorActionPreference='Stop'
 $adb=(Get-Command adb).Source
 $adbArgs=@(); if($Serial){$adbArgs=@('-s',$Serial)}
@@ -51,6 +51,25 @@ if(Compare-Object ($tools.name|Sort-Object) $expected){throw 'Unexpected exposed
 Write-Output 'PASS: exact MCP tool allowlist'
 function Invoke-Tool($name,$arguments) {
     (Read-Result (Invoke-Mcp @{jsonrpc='2.0';id=3;method='tools/call';params=@{name=$name;arguments=$arguments}} $session)).result
+}
+if($InstructionsOnly -or $ExpectLocalInstructionsPath) {
+    $shellTool=$tools | Where-Object name -eq 'shell'
+    foreach($marker in 'UID 2000','cmd -l','cmd <service> help','get_instructions','https://developer.android.com/tools/adb','https://developer.android.com/tools/dumpsys') {
+        if(!$shellTool.description.Contains($marker)){throw "Shell metadata missing $marker"}
+    }
+    $instructionResult=Invoke-Tool 'get_instructions' @{}
+    $instructionText=$instructionResult.structuredContent.instructions
+    if($instructionResult.isError -or !$instructionText -or $instructionText -ne $instructionResult.content[0].text){throw 'Instructions result missing or inconsistent'}
+    foreach($marker in '# Remote Control MCP instructions','## Android-specific instructions','10 MiB','UID 2000') {
+        if(!$instructionText.Contains($marker)){throw "General/Android guidance missing $marker"}
+    }
+    if($instructionText.Contains('100,000,000 bytes') -or $instructionText.Contains('Maximum request timeout')){throw 'Desktop instructions leaked into Android guidance'}
+    if($ExpectLocalInstructionsPath) {
+        $expectedLocal=[IO.File]::ReadAllText((Get-Item -LiteralPath $ExpectLocalInstructionsPath).FullName).Trim()
+        if(!$instructionText.EndsWith($expectedLocal)){throw 'Loaded local instructions do not match master'}
+    }
+    Write-Output 'PASS: actual tools/list shell metadata, get_instructions common/platform and requested local snapshot'
+    if($InstructionsOnly){return}
 }
 $ping=Invoke-Tool 'ping' @{}
 if($ping.isError -or $ping.content[0].text -ne 'pong'){throw 'ping failed'}

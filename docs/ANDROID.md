@@ -70,6 +70,24 @@ Before relying on unattended access, allow Remote Control MCP to run in the back
 
 On 29 December 2026 Motorola Battery Care posted "High battery consumption" and explicitly stated that Remote Control MCP's background activity had been restricted. The foreground service/tunnel had stopped even though Android estimated just 6.85 mAh from the package over 12h35m on battery (about 0.12% of capacity), 2m17s attributed CPU, no app wake lock, and 11h4m foreground-service time. The precise OEM threshold is not exposed; do not infer a CPU or wake-lock leak from the notification. The owner selected Always allow; read-only ADB then verified RUN_ANY_IN_BACKGROUND: allow, standby bucket 5 and org.remotecontrolmcp.android in the user device-idle allowlist. On other vendors use the equivalent app-specific unrestricted background setting as needed. After a restriction interrupts a session, explicitly Start again and bootstrap the helper as usual; the exception does not auto-start or extend the 24-hour session. Check actual external ping and monitor battery performance after deployment.
 
+## Device-specific instructions
+
+The Android and desktop servers use the same Rust `src/instruction_catalog.rs` composition and startup loader: common embedded `instructions/GENERAL.md`, an embedded platform-specific document (`instructions/ANDROID.md` or `instructions/DESKTOP.md`), and a runtime `LOCAL.md` snapshot. Desktop keeps its existing checkout-local file and task-specific directory. Android reads its own app-private `/data/user/0/org.remotecontrolmcp.android/files/LOCAL.md` on Start session, independently of Manta. Missing, empty, invalid UTF-8 or over-64-KiB Android local files leave general Android guidance available, with a warning in the local diagnostics.
+
+Rob's **master** Razr local instructions are maintained in his private Manta Sysadmin repository at `android/files/remote-control-mcp/LOCAL.md`; the phone is a deployed copy. Device-specific verified commands (volume, brightness, read-back caveats) belong there rather than a new compiled tool or hardcoded cookbook. No credentials, account data or private keys belong in this document.
+
+For the existing debuggable installation, an authorised ADB host can stream the master directly into app-private storage, verify SHA-256 and mode 0600, and atomically replace only LOCAL.md. On Manta:
+
+~~~powershell
+cd D:\Programming\Internet\RemoteControlMCP
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\android\scripts\Deploy-AndroidLocalInstructions.ps1 -SourcePath D:\Sysadmin\WIN11\android\files\remote-control-mcp\LOCAL.md
+~~~
+
+Specify `-Serial <verified-device-serial>` when needed; the default selects a unique recognised Razr from authorised ADB devices. The script uses a temporary file inside the app's own files directory, checks exact bytes before rename, and removes any temporary copy. It never reads or writes the tunnel key or preferences and requires no APK rebuild. Non-debuggable releases do not support ordinary ADB run-as; this development deployment route is intentionally not a public-storage import mechanism.
+
+Stop and Start the Android session after editing (fresh helper bootstrap as usual), then call `get_instructions` again. It returns the complete common, platform and local text (also as structured `instructions`) over the Razr MCP tunnel without needing Manta online. The shell tool description directs agents to `cmd -l`, `cmd <service> help`, the [official ADB guide](https://developer.android.com/tools/adb) and [dumpsys](https://developer.android.com/tools/dumpsys). Tool metadata changes require refresh of the relevant ChatGPT connector tools; local edits do not.
+
+
 ## Dedicated tunnel and key
 
 Use Razr-specific registration and restricted runtime credential, never Manta's. In Settings choose Enter Android tunnel key and paste directly into masked screenshot-protected dialog. Key saved only in final app-private mode-0600 file (normally files/tunnel.key), no temporary plaintext or secret argv/environment values. Document picker can import an existing key file.
@@ -112,7 +130,7 @@ Android mutations restricted to shared storage (/sdcard or /storage/emulated/0),
 
 ### Shared implementation and process behavior
 
-Desktop and Android share src/protocol.rs, src/process_contract.rs, src/file_transfer.rs, src/binary_content.rs, src/request_log.rs and src/file_core (schemas, path/range validation, line read, guarded replacement/insert, atomic staging, inspection). Desktop retains GUI/audit/timeouts and host path conventions; Android uses same algorithms inside authenticated shell worker with platform path policy and SELinux-compatible no-overwrite publish.
+Desktop and Android share src/protocol.rs, src/process_contract.rs, src/file_transfer.rs, src/binary_content.rs, src/request_log.rs, src/instruction_catalog.rs and src/file_core (schemas, path/range validation, line read, guarded replacement/insert, atomic staging, inspection). Desktop retains GUI/audit/timeouts and host path conventions; Android uses same algorithms inside authenticated shell worker with platform path policy and SELinux-compatible no-overwrite publish.
 
 - Line tools use 1-based inclusive ranges up to 500 lines, 256 KiB limits for text/guard/replacement. Number prefixes are presentation only. Exact expected_text or expected_anchor_text guards reject stale content; untouched bytes, BOM, CRLF/LF and final newline conventions preserved. Creation requires create_if_missing=true, range 1–1 and empty expected_text; atomic publication refuses overwrite.
 - receive_file uses OpenAI fileParams: connector rewrites available input into authorized HTTPS reference. Common code validates known OpenAI host, DNS, redirects and byte bound, streams SHA-256 without recording signed URLs. Android ordinary-UID download streams over Binder to mode-0700 shell-owned /data/local/tmp/remote-control-mcp-uploads; length/hash rechecked, final mode-0600 file atomically published by renameat2 RENAME_NOREPLACE. Supply safe basename or exact staging path. Explicit pm install or pm install -r can later install/update the correctly signed staged APK; Android package-manager rules apply.
@@ -133,7 +151,11 @@ These are device-specific observations from Rob's actual assistant trials, not g
 - `cmd display get-brightness --unit percentage` and the corresponding `cmd display set-brightness` command with `--unit percentage` were verified on this Razr. Read the same display value back after setting.
 
 
+The `Test-AndroidMcp.ps1` smoke script also supports `-ExpectParity -ExpectLineFiles -InstructionsOnly -ExpectLocalInstructionsPath <master-file>` to inspect the live private MCP endpoint's exact tool list, shell description and complete common/platform/local response, without UI input or changing device state.
+
 ## Verified behavior and design history
+
+- 29 December 2026, v0.1.18 shared instruction loader deployed in place on Razr and desktop; both actual external get_instructions calls include common, correct platform and machine-specific guidance. Razr master copied twice via atomic ADB run-as deployment; exact SHA-256/mode0600 and retained app data verified, no rebuild required for local-only edits. Live tools/list confirmed the updated shell metadata and unchanged 26-tool set. 159 desktop / 32 Android host tests and strict lint passed; signed debug and unsigned release APKs built.
 
 - Physical Android 17 and actual external connector: all 26 tools discovered; device info, screenshot/tap/swipe/Back on own app, package launch and exact literal text, shell UID 2000, timeout/cancel, detached completion and native binary output verified. Earlier Stop and force-stop cleanup of Binder processes verified. Screen locked/off returns black screenshot; non-screen tools still work. Real mobile-data walk without ADB while using normal playback succeeded.
 - Actual fileParams transfer on both devices: 1 MiB exact SHA-256 and mode0600 stage. v0.1.14 request PFD path reverified by 56-byte actual upload/hash and typed read. Connector-only APK deployment test passed using two same-signature disposable 8,538-byte APKs: pm install v1, pm install -r v2, package metadata, uninstall, without ADB or phone UI.

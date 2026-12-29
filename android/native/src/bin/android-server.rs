@@ -33,6 +33,7 @@ mod android {
         device_info_path: PathBuf,
         allow_shell: bool,
         request_log: request_log::RequestLog,
+        instructions: Arc<str>,
     }
     #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -116,6 +117,7 @@ mod android {
             device_info_path: PathBuf,
             allow_shell: bool,
             request_log: request_log::RequestLog,
+            instructions: Arc<str>,
         ) -> Self {
             Self {
                 tool_router: Self::tool_router(),
@@ -124,6 +126,7 @@ mod android {
                 device_info_path,
                 allow_shell,
                 request_log,
+                instructions,
             }
         }
 
@@ -537,7 +540,7 @@ mod android {
             self.execute(Request::StopProcess { pid: p.pid })
         }
         #[tool(
-            description = "Execute an Android shell-UID command. Requires an active session and attached shell helper. Timeout 1-30000 ms, bounded stdout and stderr.",
+            description = "Execute short Android commands as ADB shell UID 2000 (not root), with an active session and helper; timeout 1-30000 ms, bounded stdout/stderr. Discover service commands with cmd -l and cmd <service> help; see get_instructions for local guidance. Official docs: https://developer.android.com/tools/adb and https://developer.android.com/tools/dumpsys.",
             annotations(
                 read_only_hint = false,
                 destructive_hint = true,
@@ -552,7 +555,8 @@ mod android {
             })
         }
         #[tool(
-            description = "Get instructions for the Android MCP server.",
+            description = "Get the complete Android MCP instructions, including the current device-specific local snapshot.",
+            output_schema = rmcp::handler::server::tool::schema_for_output::<instruction_catalog::GetInstructionsResult>(),
             annotations(
                 read_only_hint = true,
                 destructive_hint = false,
@@ -560,11 +564,19 @@ mod android {
                 open_world_hint = false
             )
         )]
-        async fn get_instructions(&self) -> CallToolResult {
-            CallToolResult::success(vec![ContentBlock::text(
-                "Android MCP tools only operate while the owner has explicitly enabled this session. ping checks the server; helper_status checks that ADB shell helper is attached. device_info reports Android version, active network transport and lock/interactive state using ordinary app APIs. tap, swipe, key, input_text, screenshot, list_packages, launch_app and file tools operate via the authenticated shell helper. Use read_file for 1-based numbered text, write_file for guarded exact-range replacement or explicit new file creation, insert_before_line and insert_after_line for guarded insertion, list_directory and file_info for metadata. Mutations are limited to Android shared storage. read_shared_file remains the chunked compatibility tool. The shell tool runs short commands as shell UID. launch_process instead starts an executable with literal arguments (choose /system/bin/sh explicitly for shell syntax), supports detached jobs whose output files persist, and process_status/stop_process manage jobs within the active session. Both run as shell UID while the session/helper are active. receive_file downloads a supplied ChatGPT file into the dedicated shell staging directory; read_binary_file returns native MCP image/resource output for shared-storage files up to 10 MiB. Commands run with the existing Android shell UID and SELinux restrictions, not root. Session Stop cancels the supervised process group but cannot undo completed changes or guarantee termination of deliberately daemonised children.",
-            )])
+        async fn get_instructions(
+            &self,
+            _params: Parameters<instruction_catalog::GetInstructionsRequest>,
+        ) -> CallToolResult {
+            let value = instruction_catalog::GetInstructionsResult {
+                instructions: self.instructions.to_string(),
+            };
+            let mut result =
+                CallToolResult::success(vec![ContentBlock::text(value.instructions.clone())]);
+            result.structured_content = Some(serde_json::json!(value));
+            result
         }
+
         #[tool(
             description = "Check the ordinary Android app MCP server.",
             annotations(
@@ -815,6 +827,15 @@ mod android {
         });
         let socket_path = private.join("mcp.sock");
         let device_info_path = private.join("device-info");
+        let local_instructions_path = private
+            .parent()
+            .ok_or("private files directory missing")?
+            .join("LOCAL.md");
+        let instructions = instruction_catalog::load_server_instructions_from_path(
+            instruction_catalog::Platform::Android,
+            &local_instructions_path,
+        )
+        .instructions;
         let request_log = request_log::RequestLog::open(
             private
                 .parent()
@@ -844,6 +865,7 @@ mod android {
                         device_info_path.clone(),
                         allow_shell,
                         request_log.clone(),
+                        instructions.clone(),
                     ))
                 },
                 Default::default(),

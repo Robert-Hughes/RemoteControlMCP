@@ -2,6 +2,8 @@
 pub mod binary_content;
 #[path = "../../../src/file_core/mod.rs"]
 pub mod file_core;
+#[path = "../../../src/instruction_catalog.rs"]
+pub mod instruction_catalog;
 #[path = "../../../src/process_contract.rs"]
 pub mod process_contract;
 #[path = "../../../src/request_log.rs"]

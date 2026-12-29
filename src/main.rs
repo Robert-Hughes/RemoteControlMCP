@@ -5,6 +5,7 @@ mod binary_content;
 mod disk_log;
 mod file_core;
 mod file_transfer;
+mod instruction_catalog;
 mod mcp;
 mod process_contract;
 mod protocol;

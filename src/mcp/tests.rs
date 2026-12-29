@@ -379,9 +379,10 @@ fn maximum_request_timeout_returns_a_tool_error_before_upstream_timeout() {
 #[test]
 fn composed_instructions_use_embedded_general_guidance_without_local_text() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("instructions");
-    let expected = GENERAL_INSTRUCTIONS
-        .trim()
-        .replace("${INSTRUCTIONS_DIR}", &dir.to_string_lossy());
+    let expected = crate::instruction_catalog::embedded_instructions(
+        crate::instruction_catalog::Platform::Desktop,
+        &dir,
+    );
 
     assert_eq!(compose_instructions(None, &dir).as_ref(), expected);
     assert_eq!(
@@ -398,9 +399,10 @@ fn composed_instructions_append_trimmed_machine_specific_guidance() {
     let instructions = compose_instructions(Some(local), &dir);
     let expected = format!(
         "{}\n\n---\n\n{}\n\n{}",
-        GENERAL_INSTRUCTIONS
-            .trim()
-            .replace("${INSTRUCTIONS_DIR}", &dir.to_string_lossy()),
+        crate::instruction_catalog::embedded_instructions(
+            crate::instruction_catalog::Platform::Desktop,
+            &dir
+        ),
         MACHINE_INSTRUCTIONS_HEADING,
         local.trim()
     );
