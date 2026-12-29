@@ -2,7 +2,7 @@
 
 This guide documents the complete developer setup used to connect this local Streamable HTTP Model Context Protocol (MCP) server to ChatGPT through an OpenAI Secure MCP Tunnel. It covers **Windows (PowerShell)**, **macOS (bash/zsh)**, and **Linux (bash/zsh)**, and targets the **release executable**. The examples use `remote-control-mcp` for the application binary; on Windows the built executable is `remote-control-mcp.exe`.
 
-The existing installations use distinct registrations and connector display names **Remote Control MCP - Manta** and **Remote Control MCP - Razr**. This guide is the desktop procedure; [Android setup](ANDROID.md) uses an app-private Unix endpoint, dedicated credential and Binder shell helper. Do not recreate an existing tunnel or reuse its key on another device. Refresh the relevant existing app tool discovery after adding tools; an already-open conversation may retain old schemas.
+The existing installations use distinct registrations and connector display names **Remote Control MCP - Manta** and **Remote Control MCP - Razr**. This guide is the desktop procedure; [Android setup](ANDROID.md) uses an app-private Unix endpoint, dedicated credential and Binder shell helper. Do not recreate an existing tunnel or reuse its key on another device. Refresh the relevant existing app tool discovery after adding tools; an already-open conversation may retain old schemas. Rob's own ChatGPT connector settings use Always allow for all Manta and Razr tools (Razr changed 29 December 2026); this is his chosen platform permission configuration, not a necessary setup step for other users. It does not start an Android session or change Android app/battery permissions.
 
 ## 1. Overview and Scope
 

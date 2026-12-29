@@ -60,6 +60,10 @@ For release, build assembleRelease and run android/scripts/Sign-AndroidRelease.p
 4. Stop in app or notification. Reboot, app update, explicit Stop or unrecoverable helper disconnection requires fresh Start and ADB bootstrap. Do not reuse an old helper across sessions. Normal Wi-Fi/mobile-data changes and lock do not require new helper if session survives.
 5. Debug-only local regression: android/scripts/Test-AndroidMcp.ps1 -ExpectHelper -ExpectShell -ExpectParity -ExpectLineFiles. Optional -ExpectIcon verifies the exact embedded device badge. -ExpectMaxLineFiles and -ExpectSymlinkCheck test large edits and symlink rejection; -SkipParityProcessTests skips repeated job fixtures. This run-as test is not needed for production startup.
 
+### ChatGPT connector permissions (owner preference)
+
+Rob chose Always allow for all tools in the ChatGPT Remote Control MCP - Razr app on 29 December 2026, matching his existing Remote Control MCP - Manta tool permissions. This is a user-selected ChatGPT connector setting, not an Android permission, not a requirement for other installations, and not a replacement for the app's separate owner-controlled Start/Stop session or Binder helper bootstrap. The per-app Motorola battery exception is also separate.
+
 ### Battery management on Motorola / OEM Android
 
 Before relying on unattended access, allow Remote Control MCP to run in the background. On Razr Fold Android 17: **Settings > Battery > Manage background apps > Background use > Smart use**, select Remote Control MCP and choose **Always allow**. If Battery Care has already restricted it, use the warning's Settings action or the restricted-app list and change this package to Always allow. Keep the global management and adaptive battery settings unchanged; apply the exception only to this app. [Motorola instructions](https://help.motorola.com/hc/5536/17/global/en-us/CGd0e521.html).
@@ -118,7 +122,7 @@ Desktop and Android share src/protocol.rs, src/process_contract.rs, src/file_tra
 
 ### Shared request diagnostics
 
-Version 0.1.16 adds the common request-boundary JSONL logger. Android's lightweight UI audit remains in files/audit.log (with audit.old rotation); detailed requests are in files/request-log.jsonl and files/request-log.old.jsonl, app-private under the ordinary app UID with mode 0600. These are not helper or tunnel logs and are not shared storage. For authorized debug troubleshooting, use ADB run-as org.remotecontrolmcp.android to read only the needed records; do not read tunnel.key. See the [common logging contract](../README.md#shared-request-diagnostics-desktop-and-android) for fields, bounds, rotation, redaction and failure semantics.
+Version 0.1.16 introduced the common request-boundary JSONL logger. Android's lightweight UI audit remains in files/audit.log (with audit.old rotation); detailed requests are in files/request-log.jsonl and files/request-log.old.jsonl, app-private under the ordinary app UID with mode 0600. These are not helper or tunnel logs and are not shared storage. For authorized debug troubleshooting, use ADB run-as org.remotecontrolmcp.android to read only the needed records; do not read tunnel.key. Version 0.1.17 refined token recognition so ordinary managed-job output paths remain visible. See the [common logging contract](../README.md#shared-request-diagnostics-desktop-and-android) for fields, bounds, rotation, redaction and failure semantics.
 
 ## Verified behavior and design history
 

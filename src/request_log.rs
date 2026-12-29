@@ -328,8 +328,9 @@ fn sensitive_text(text: &str) -> bool {
         .iter().any(|marker| lower.contains(marker))
         || lower.trim() == "env" || lower.trim() == "set"
         // Length-based fallback for unlabeled bearer/API tokens, JWTs, signed path segments
-        // and raw base64. Known structured SHA-256 receipts are handled separately.
-        || text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '+' | '=' | '.')))
+        // and raw base64. Known structured SHA-256 receipts are handled separately. Path segments are
+        // inspected independently so ordinary managed-job output paths remain useful.
+        || text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '=')))
             .any(|word| word.len() >= 40 && word.bytes().any(|b| b.is_ascii_digit())
                 && word.bytes().any(|b| b.is_ascii_alphabetic()))
 }
@@ -514,6 +515,13 @@ mod tests {
         assert_eq!(rows[0]["arguments"]["arguments"][0], "--version");
         assert_eq!(rows[1]["result"]["stdout"], "hello\nworld");
         assert_eq!(rows[1]["result"]["stderr"], "test warning");
+        assert_eq!(
+            safe_text(
+                "/data/local/tmp/remote-control-mcp-jobs/session-1798584620316274238-10241/1/stderr.log",
+                MAX_FIELD_CHARS
+            ),
+            "/data/local/tmp/remote-control-mcp-jobs/session-1798584620316274238-10241/1/stderr.log"
+        );
         assert_eq!(rows[1]["result"]["exit_code"], 0);
         assert_eq!(rows[1]["status"], "completed");
         assert_eq!(rows[3]["status"], "tool_error");
