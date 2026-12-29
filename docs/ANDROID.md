@@ -124,6 +124,15 @@ Desktop and Android share src/protocol.rs, src/process_contract.rs, src/file_tra
 
 Version 0.1.16 introduced the common request-boundary JSONL logger. Android's lightweight UI audit remains in files/audit.log (with audit.old rotation); detailed requests are in files/request-log.jsonl and files/request-log.old.jsonl, app-private under the ordinary app UID with mode 0600. These are not helper or tunnel logs and are not shared storage. For authorized debug troubleshooting, use ADB run-as org.remotecontrolmcp.android to read only the needed records; do not read tunnel.key. Version 0.1.17 refined token recognition so ordinary managed-job output paths remain visible. See the [common logging contract](../README.md#shared-request-diagnostics-desktop-and-android) for fields, bounds, rotation, redaction and failure semantics.
 
+### Razr Android 17 shell volume / brightness observations (29 December 2026)
+
+These are device-specific observations from Rob's actual assistant trials, not general Android guarantees. Use read-back rather than trusting a successful shell exit code.
+
+- Media volume is stream 3, observed range 0..15. `cmd media_session volume --stream 3 --set 8` returned exit 0 but `cmd media_session volume --stream 3 --get` still showed 5/15. `cmd audio set-volume 3 8` did change the value to 8, confirmed with the same read-back.
+- Voice call volume is stream 0; the active call route observed a 1..15 range. `cmd audio set-volume 0 <n>` changed the active voice call volume, confirmed by `cmd media_session volume --stream 0 --get`. Do not assume the media stream controls call audio or that the range is identical for every route.
+- `cmd display get-brightness --unit percentage` and the corresponding `cmd display set-brightness` command with `--unit percentage` were verified on this Razr. Read the same display value back after setting.
+
+
 ## Verified behavior and design history
 
 - Physical Android 17 and actual external connector: all 26 tools discovered; device info, screenshot/tap/swipe/Back on own app, package launch and exact literal text, shell UID 2000, timeout/cancel, detached completion and native binary output verified. Earlier Stop and force-stop cleanup of Binder processes verified. Screen locked/off returns black screenshot; non-screen tools still work. Real mobile-data walk without ADB while using normal playback succeeded.
