@@ -78,8 +78,10 @@ public final class ShellBootstrap {
             Object provider=holder.getClass().getField("provider").get(holder);
             Class<?> iface=Class.forName("android.content.IContentProvider");
             if(Build.VERSION.SDK_INT>=31) {
-                AttributionSource attribution=new AttributionSource.Builder(android.os.Process.myUid())
-                        .setPackageName("com.android.shell").setPid(android.os.Process.myPid()).build();
+                AttributionSource.Builder builder=new AttributionSource.Builder(android.os.Process.myUid())
+                        .setPackageName("com.android.shell");
+                if(Build.VERSION.SDK_INT>=34) builder.setPid(android.os.Process.myPid());
+                AttributionSource attribution=builder.build();
                 return (Bundle)iface.getMethod("call",AttributionSource.class,String.class,String.class,String.class,Bundle.class)
                         .invoke(provider,attribution,AUTHORITY,"attach",null,offer);
             }

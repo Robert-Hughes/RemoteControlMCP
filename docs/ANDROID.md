@@ -1,8 +1,8 @@
 # Android extension
 
-## Current status (28 December 2026)
+## Current status (30 December 2026)
 
-Android v0.1.15 (versionCode 16, arm64, API 28 minimum) is installed and verified on the Motorola Razr Fold running Android 17. The separate ChatGPT developer apps/tunnels are **Remote Control MCP - Razr** (26 tools) and **Remote Control MCP - Manta** (11 tools). Each has its own registration and restricted Tunnels Read + Use runtime credential. The Manta desktop app remains independent; see [desktop setup](DEVELOPER_SETUP.md).
+Android v0.1.20 (versionCode 21, arm64, API 28 minimum) is installed and verified on the Motorola Razr Fold running Android 17. The separate ChatGPT developer apps/tunnels are **Remote Control MCP - Razr** (26 tools) and **Remote Control MCP - Manta** (11 tools). Each has its own registration and restricted Tunnels Read + Use runtime credential. The Manta desktop app remains independent; see [desktop setup](DEVELOPER_SETUP.md).
 
 The owner chose the SDK debug-signed development APK for now. A non-debuggable, independently signed release builds but has not been physically installed. Older Android versions are not yet validated. Initialization now embeds the approved Android device badge (distinct from the desktop badge) as standard serverInfo.icons metadata; the native app icon is unchanged. Actual local MCP initialize responses on both platforms were verified byte-for-byte against the respective 256x256 PNG, with identifiers and tool counts unchanged. Client icon rendering is independently controlled by the client.
 
@@ -85,7 +85,27 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\android\scripts\Deploy
 
 Specify `-Serial <verified-device-serial>` when needed; the default selects a unique recognised Razr from authorised ADB devices. The script uses a temporary file inside the app's own files directory, checks exact bytes before rename, and removes any temporary copy. It never reads or writes the tunnel key or preferences and requires no APK rebuild. Non-debuggable releases do not support ordinary ADB run-as; this development deployment route is intentionally not a public-storage import mechanism.
 
-Stop and Start the Android session after editing (fresh helper bootstrap as usual), then call `get_instructions` again. It returns the complete common, platform and local text (also as structured `instructions`) over the Razr MCP tunnel without needing Manta online. The shell tool description directs agents to `cmd -l`, `cmd <service> help`, the [official ADB guide](https://developer.android.com/tools/adb) and [dumpsys](https://developer.android.com/tools/dumpsys). Tool metadata changes require refresh of the relevant ChatGPT connector tools; local edits do not. On 29 December 2026 both existing connector registrations were refreshed successfully in the ChatGPT platform UI, retaining Rob's Allow all setting. An existing conversation can still hold cached tool descriptions; a fresh get_instructions call returns the active server snapshot.
+Restart the Android session after editing (via the UI and fresh helper bootstrap, or the ADB session control wrapper below), then call `get_instructions` again. It returns the complete common, platform and local text (also as structured `instructions`) over the Razr MCP tunnel without needing Manta online. The shell tool description directs agents to `cmd -l`, `cmd <service> help`, the [official ADB guide](https://developer.android.com/tools/adb) and [dumpsys](https://developer.android.com/tools/dumpsys). Tool metadata changes require refresh of the relevant ChatGPT connector tools; local edits do not. On 29 December 2026 both existing connector registrations were refreshed successfully in the ChatGPT platform UI, retaining Rob's Allow all setting. An existing conversation can still hold cached tool descriptions; a fresh get_instructions call returns the active server snapshot.
+
+
+### Headless session control from an authorised ADB host
+
+Android v0.1.19 adds explicit Start and Stop broadcasts to the existing private foreground-service lifecycle. The receiver requires Android's DUMP permission (normally ADB shell/system), and the service remains non-exported. No new remote MCP tool, listener, automatic start, or tunnel key is introduced. ADB Start reads the existing saved tunnel configuration, uses the same notification, helper authentication, 24-hour expiry and Stop cleanup as the UI, and rejects partial tunnel configuration. Stop is idempotent.
+
+```sh
+adb shell am broadcast --receiver-foreground -a org.remotecontrolmcp.android.START_SESSION -n org.remotecontrolmcp.android/.SessionReceiver
+adb shell am broadcast --receiver-foreground -a org.remotecontrolmcp.android.STOP_SESSION -n org.remotecontrolmcp.android/.SessionReceiver
+```
+
+The broadcast result -1 acknowledges acceptance, not a ready session. After Start, wait for the private listener and run the current packaged helper as before. On the existing Windows development setup use the wrapper, which selects the uniquely recognised authorised Razr, verifies service state, starts the helper, and verifies its authentication when ADB run-as is available:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\android\scripts\Control-AndroidSession.ps1 -Action Restart
+```
+
+Use `-Action Start` or `-Action Stop` for individual operations and `-Serial` if needed. Verify actual external `ping` and `helper_status` after the tunnel reconnects. Android background restrictions or notification permission can still prevent Start; keep the per-app battery exception documented below. No unlocking or starting an activity is needed after the phone has been unlocked once since boot. ADB-authorised control does not bypass keyguard or secure surfaces.
+
+30 December: in-place v0.1.19 install retained the existing credential and LOCAL.md byte-for-byte. ADB stop removed the service and socket; restart restored the helper and tunnel with the foreground activity unchanged and the phone dozing. An unrelated action and a START broadcast sent as the ordinary Waker app UID were refused. The Waker guidance was returned by the external get_instructions tool. v0.1.20 also guards the AttributionSource PID setter at its API 34 introduction (same Android 17 behavior); Android lint then passed, with only pre-existing warnings. Older Android versions remain untested.
 
 
 ## Dedicated tunnel and key

@@ -79,7 +79,7 @@ public final class RemoteService extends Service {
         running = true;
         currentOperation = "";
         shellEnabled = i.getBooleanExtra("shell",false);
-        if (shellEnabled) audit("Owner started shell-capable session");
+        if (shellEnabled) audit(i.getBooleanExtra("adb", false) ? "ADB started shell-capable session" : "Owner started shell-capable session");
         stopping.set(false);
         status = "Starting local session";
         tunnelStatus = enableTunnel ? "Tunnel requested" : "Tunnel disabled";

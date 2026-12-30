@@ -125,7 +125,7 @@ public final class MainActivity extends Activity {
 
         start.setOnClickListener(v -> {
             if (RemoteService.running) {
-                stopService(new Intent(this, RemoteService.class));
+                SessionControl.stop(this);
                 return;
             }
             if (Build.VERSION.SDK_INT >= 33 &&
@@ -369,10 +369,7 @@ public final class MainActivity extends Activity {
         startActivityForResult(picker, PICK_KEY);
     }
     private void launchSession(boolean withTunnel) {
-        // Start is the single explicit owner action for the entire configured session.
-        startForegroundService(new Intent(this, RemoteService.class).setAction(RemoteService.START)
-                .putExtra("tunnel", withTunnel).putExtra("debugRiskAccepted", withTunnel && debugBuild)
-                .putExtra("shell",true));
+        SessionControl.start(this, withTunnel, false);
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);
