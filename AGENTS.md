@@ -14,7 +14,7 @@ Instructions for future coding agents working in this repository.
 
 ## Android target
 
-The Android build is isolated under android/ to keep desktop dependencies/deployments unchanged. Read docs/ANDROID.md before making changes. Its MCP HTTP transport is an app-private Unix socket, and its shell helper connects over authenticated local Binder IPC. Keep the shell UID and app UID separated; shell and managed process tools require the explicit, active, unexpired owner session and authenticated helper, and are subject to existing Android permissions. Do not expose an unauthenticated Android listener, add persistent privileged background access, or store real tunnel secrets in the repository.
+The Android build is isolated under android/ to keep desktop dependencies/deployments unchanged. Read docs/ANDROID.md before making changes. Its MCP HTTP transport is an app-private Unix socket, and its shell helper connects over authenticated local Binder IPC. Keep the shell UID and app UID separated; shell and managed process tools require the explicit, active owner session and authenticated helper, and are subject to existing Android permissions. Do not expose an unauthenticated Android listener, add persistent privileged background access, or store real tunnel secrets in the repository.
 
 ## Formatting
 

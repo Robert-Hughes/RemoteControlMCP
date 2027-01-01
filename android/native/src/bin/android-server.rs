@@ -29,7 +29,6 @@ mod android {
     struct Server {
         tool_router: ToolRouter<Self>,
         connection: Arc<Mutex<Option<UnixStream>>>,
-        deadline: u64,
         device_info_path: PathBuf,
         allow_shell: bool,
         request_log: request_log::RequestLog,
@@ -113,7 +112,6 @@ mod android {
     impl Server {
         fn new(
             connection: Arc<Mutex<Option<UnixStream>>>,
-            deadline: u64,
             device_info_path: PathBuf,
             allow_shell: bool,
             request_log: request_log::RequestLog,
@@ -122,7 +120,6 @@ mod android {
             Self {
                 tool_router: Self::tool_router(),
                 connection,
-                deadline,
                 device_info_path,
                 allow_shell,
                 request_log,
@@ -131,9 +128,6 @@ mod android {
         }
 
         fn execute(&self, req: Request) -> CallToolResult {
-            if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
-                return CallToolResult::error(vec![ContentBlock::text("Owner session expired.")]);
-            }
             if matches!(
                 req,
                 Request::Shell { .. }
@@ -232,9 +226,6 @@ mod android {
             Parameters(p): Parameters<crate::file_transfer::ReceiveFileInput>,
         ) -> CallToolResult {
             let result = async {
-                if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
-                    return Err("Owner session expired.".into());
-                }
                 if self.connection.lock().unwrap().is_none() {
                     return Err("Shell helper not attached.".into());
                 }
@@ -256,9 +247,6 @@ mod android {
                     .join(format!(".receive-{unique}"));
                 let mut pending = crate::file_transfer::PendingFile::create(&path)?;
                 let receipt = crate::file_transfer::receive(&p.file, &mut pending).await?;
-                if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
-                    return Err("Owner session expired.".into());
-                }
                 let mut input =
                     fs::File::open(pending.path()).map_err(|_| "Cannot open downloaded file.")?;
                 let request = Request::StageUpload {
@@ -611,9 +599,6 @@ mod android {
             )
         )]
         async fn device_info(&self) -> CallToolResult {
-            if remote_control_android::boot_seconds().is_none_or(|now| now >= self.deadline) {
-                return CallToolResult::error(vec![ContentBlock::text("Owner session expired.")]);
-            }
             // The Java service monitors this private process pipe and responds via a
             // mode-0600 file in the app's private directory. No helper/network privilege.
             // A unique request identifier prevents stale replies, including after restart.
@@ -786,8 +771,6 @@ mod android {
                 .ok_or("private directory required")?,
         );
         let allow_shell = args.iter().any(|a| a == "--allow-shell");
-        let deadline =
-            remote_control_android::boot_seconds().ok_or("clock unavailable")? + 24 * 60 * 60;
         let connection = Arc::new(Mutex::new(None));
         let conn = Arc::clone(&connection);
         // Only the same-UID app's Binder bridge can reach this app-private filesystem socket.
@@ -861,7 +844,6 @@ mod android {
                 move || {
                     Ok(Server::new(
                         Arc::clone(&connection),
-                        deadline,
                         device_info_path.clone(),
                         allow_shell,
                         request_log.clone(),

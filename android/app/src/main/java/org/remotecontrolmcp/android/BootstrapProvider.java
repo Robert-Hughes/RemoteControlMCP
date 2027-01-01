@@ -29,7 +29,7 @@ public final class BootstrapProvider extends ContentProvider {
             throw new SecurityException("Shell UID required");
         synchronized(lock) {
             Session session=active;
-            if(session==null || !SessionAuthorization.allowsAttach(Binder.getCallingUid(),RemoteService.running,session.used,session.closed.get(),SystemClock.elapsedRealtime(),session.deadline) || extras==null)
+            if(session==null || !SessionAuthorization.allowsAttach(Binder.getCallingUid(),RemoteService.running,session.used,session.closed.get()) || extras==null)
                 throw new SecurityException("No waiting owner session");
             IBinder helper=extras.getBinder("helper");
             if(helper==null)throw new SecurityException("Missing helper callback");
@@ -54,7 +54,6 @@ public final class BootstrapProvider extends ContentProvider {
 
     private static final class Session {
         final File directory;
-        final long deadline=SystemClock.elapsedRealtime()+24*60*60*1000L;
         final AtomicBoolean closed=new AtomicBoolean();
         final Binder token=new Binder();
         volatile IBinder helper;
@@ -70,7 +69,7 @@ public final class BootstrapProvider extends ContentProvider {
                 socket.connect(new LocalSocketAddress(new File(directory,"helper.sock").getAbsolutePath(),LocalSocketAddress.Namespace.FILESYSTEM));
                 DataInputStream in=new DataInputStream(socket.getInputStream());
                 DataOutputStream out=new DataOutputStream(socket.getOutputStream());
-                while(!closed.get()&&SystemClock.elapsedRealtime()<deadline) {
+                while(!closed.get()) {
                     int n=in.readInt();
                     if(n<1||n>ShellBootstrap.MAX_REQUEST)throw new IOException("Invalid request size");
                     byte[] bytes=new byte[n];in.readFully(bytes);

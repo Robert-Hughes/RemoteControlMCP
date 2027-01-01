@@ -209,6 +209,7 @@ pub fn supervise(directory: &str) -> io::Result<()> {
     state.stdout_file = Some(stdout.to_string_lossy().into_owned());
     state.stderr_file = Some(stderr.to_string_lossy().into_owned());
     save_status(path, &state)?;
+    // Independent per-job safety ceiling, not an owner-session expiry.
     let deadline = boot_seconds().unwrap_or(0) + 24 * 60 * 60;
     let timeout = if request.detached && request.timeout_action == Some(TimeoutAction::Stop) {
         request

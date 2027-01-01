@@ -50,7 +50,6 @@ public final class ShellBootstrap {
             session.linkToDeath(broker::close,0);
             // An app-side session binder is obtained through the explicitly addressed provider.
             // The helper checks the exact package UID on every app-to-helper Binder call.
-            new Handler(Looper.getMainLooper()).postDelayed(broker::close,24*60*60*1000L);
             Looper.loop();
         } finally { broker.close(); }
     }
@@ -112,7 +111,6 @@ public final class ShellBootstrap {
     static final class Broker extends Binder {
         final int appUid;
         final File binary;
-        final long deadline=SystemClock.elapsedRealtime()+24*60*60*1000L;
         final AtomicBoolean closed=new AtomicBoolean();
         final ExecutorService worker=Executors.newSingleThreadExecutor();
         volatile java.lang.Process child;
@@ -123,8 +121,8 @@ public final class ShellBootstrap {
         Broker(int appUid,File binary) { this.appUid=appUid;this.binary=binary; }
 
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags) throws RemoteException {
-            if (!SessionAuthorization.allowsCommand(Binder.getCallingUid(),appUid,closed.get(),SystemClock.elapsedRealtime(),deadline))
-                throw new SecurityException("unexpected app UID or expired session");
+            if (!SessionAuthorization.allowsCommand(Binder.getCallingUid(),appUid,closed.get()))
+                throw new SecurityException("unexpected app UID or closed session");
             data.enforceInterface(DESCRIPTOR);
             if (code==PING) { reply.writeNoException(); reply.writeInt(2000); return true; }
             if (code==STOP) { reply.writeNoException(); close(); return true; }

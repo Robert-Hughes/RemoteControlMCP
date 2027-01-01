@@ -538,8 +538,6 @@ fn main() -> io::Result<()> {
         {
             return Err(io::Error::other("Binder broker not supervising worker"));
         }
-        let deadline =
-            boot_seconds().ok_or_else(|| io::Error::other("clock unavailable"))? + 24 * 60 * 60;
         let mut jobs = jobs::Jobs::new()?;
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
@@ -549,9 +547,6 @@ fn main() -> io::Result<()> {
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
                 Err(e) => return Err(e),
             };
-            if boot_seconds().is_none_or(|now| now >= deadline) {
-                break;
-            }
             let stopping = matches!(request, Request::Stop);
             let reply = if let Request::StageUpload {
                 ref name,

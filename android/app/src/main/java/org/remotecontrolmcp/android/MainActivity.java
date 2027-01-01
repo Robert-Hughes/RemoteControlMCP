@@ -105,7 +105,7 @@ public final class MainActivity extends Activity {
             diagnostic.setOnClickListener(v -> runNativeDiagnostics(diagnostic));
             advanced.addView(label("Development build: authorised ADB hosts can extract the stored key. Use a dedicated revocable key.",14,0xff984511,true));
         }
-        advanced.addView(label("Start enables the configured connection and ADB shell capabilities (UID 2000, not root). Sessions expire after 24 hours. Stop disconnects the session.",14,0xff536175,false));
+        advanced.addView(label("Start enables the configured connection and ADB shell capabilities (UID 2000, not root). Session stays active until stopped or interrupted. Stop disconnects the session.",14,0xff536175,false));
         scroll.addView(layout);
         setContentView(scroll);
 

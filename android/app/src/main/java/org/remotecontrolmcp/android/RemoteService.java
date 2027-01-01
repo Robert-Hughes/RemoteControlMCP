@@ -7,7 +7,6 @@ import android.os.PowerManager;
 import android.os.IBinder;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import java.io.*;
@@ -24,17 +23,16 @@ public final class RemoteService extends Service {
     private java.lang.Process server, tunnel;
     private final AtomicBoolean stopping = new AtomicBoolean();
     private File session;
-    private final Handler deadline = new Handler(Looper.getMainLooper());
-    private long expires;
+    private final Handler notificationWatchdog = new Handler(Looper.getMainLooper());
     private final Runnable watchdog = new Runnable() {
         public void run() {
             if (!running || stopping.get()) return;
             NotificationManager nm = getSystemService(NotificationManager.class);
-            if (SystemClock.elapsedRealtime() >= expires || !nm.areNotificationsEnabled() ||
+            if (!nm.areNotificationsEnabled() ||
                 nm.getNotificationChannel("session").getImportance() == NotificationManager.IMPORTANCE_NONE) {
                 stopSelf(); return;
             }
-            deadline.postDelayed(this, 10000);
+            notificationWatchdog.postDelayed(this, 10000);
         }
     };
     private final Object auditLock = new Object(), lifecycle = new Object();
@@ -84,8 +82,7 @@ public final class RemoteService extends Service {
         status = "Starting local session";
         tunnelStatus = enableTunnel ? "Tunnel requested" : "Tunnel disabled";
         if (enableTunnel && debugBuild) audit("Debug build: dedicated tunnel enabled");
-        expires = SystemClock.elapsedRealtime() + 24 * 60 * 60 * 1000L;
-        deadline.post(watchdog);
+        notificationWatchdog.post(watchdog);
         try {
             session = new File(getFilesDir(), "session");
             if (!session.isDirectory() && !session.mkdir()) throw new IOException("Cannot create private session");
@@ -318,7 +315,7 @@ public final class RemoteService extends Service {
         if (transfers != null) for (File transfer : transfers) transfer.delete();
     }
     @Override public void onDestroy() {
-        deadline.removeCallbacksAndMessages(null);
+        notificationWatchdog.removeCallbacksAndMessages(null);
         stopping.set(true);
         BootstrapProvider.deactivate();
         synchronized (lifecycle) {
